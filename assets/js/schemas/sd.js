@@ -1,0 +1,155 @@
+// Stable Diffusion 1.x en 512×512, lu dans CompVis/stable-diffusion (configs/stable-diffusion/v1-inference.yaml).
+const gel = { frozen: true };
+export const sdVue = {
+  id: "sd-vue", title: "Du prompt à l’image", w: 1060, h: 400,
+  groups: [{ x: 160, y: 170, w: 560, h: 190, t: "50 pas" }],
+  nodes: {
+    p: ["data", 90, 70, 150, 50, "« un chat en origami »", "et le prompt vide", { fs: 13, info: { c: "stable_diffusion/text2img/text_to_image.py#87-91", r: "Deux textes sont encodés : le prompt, et la phrase vide, nécessaire au CFG." } }],
+    tok: ["norm", 265, 70, 110, 50, "Tokenizer", "77 tokens", { info: { c: "stable_diffusion/text/tokenizer.py#28-36", r: "Découpe le texte en sous-mots, puis complète ou tronque à 77 tokens.", o: "77 entiers" } }],
+    clip: ["cond", 440, 70, 150, 60, "CLIP ViT-L/14", "123 M, gelé", { ...gel, to: "sd-clip", info: { c: "stable_diffusion/text/clip_text.py#41-71", i: "77 entiers", o: "77×768", r: "Text encoder préentraîné à associer images et légendes. Ses poids sont gelés. Il rend un vecteur par token." } }],
+    ctx: ["cond", 620, 70, 110, 50, "contexte", "2×77×768", { info: { c: "stable_diffusion/text2img/text_to_image.py#48-50", r: "Calculé une seule fois, puis lu par chaque transformer du U-Net, à chaque pas." } }],
+    z: ["data", 80, 260, 90, 50, "z_T", "4×64×64", { info: { c: "stable_diffusion/text2img/text_to_image.py#105", r: "Bruit gaussien pur. Avec un sampler déterministe, il fixe l’image à prompt donné." } }],
+    U: ["attn", 280, 260, 160, 74, "U-Net", "860 M, 2 évaluations", { to: "sd-unet", info: { c: "stable_diffusion/text2img/u_net_text.py#113-138", i: "2×4×64×64, t, contexte", o: "2×4×64×64", r: "Prédit le bruit avec et sans le prompt, dans un même batch doublé. La boucle représente 97 % du calcul." } }],
+    g: ["norm", 460, 260, 110, 56, "CFG", "w = 7,5", { to: "cfg", info: { c: "stable_diffusion/text2img/text_to_image.py#77-82", r: "Prolonge l’écart qui va de la prédiction sans prompt à la prédiction avec prompt.", m: "\\hat\\varepsilon=\\varepsilon_\\varnothing+w\\,(\\varepsilon_c-\\varepsilon_\\varnothing)" } }],
+    s: ["norm", 625, 260, 130, 56, "Sampler", "DDIM", { info: { c: "stable_diffusion/text2img/text_to_image.py#93-97", r: "Formule sans paramètre appris : calcule le latent au niveau de bruit suivant à partir du bruit prédit.", i: "z_t, ε̃", o: "z_r" } }],
+    z0: ["data", 790, 260, 80, 50, "z_0", "4×64×64", { info: { c: "stable_diffusion/utils/latent_scale.py#20-21", r: "Le latent débruité. Divisé par 0,18215, il retrouve l’échelle du VAE." } }],
+    D: ["conv", 910, 260, 110, 84, "Décodeur", "49 M, ↑8", { ...gel, trap: -0.9, to: "sd-decodeur", info: { c: "stable_diffusion/text2img/text_to_image.py#57-60", i: "4×64×64", o: "3×512×512", r: "Appelé une seule fois. Il synthétise les détails fins que le latent ne contient pas." } }],
+    x: ["data", 1030, 260, 90, 56, "image", "3×512×512", { info: { r: "786 432 valeurs, décodées à partir de 16 384." } }],
+  },
+  edges: ["p>tok", "tok>clip", "clip>ctx", { p: "ctx:b>U:t", k: "cond", l: "K, V de la cross-attention", at: [440, 137] }, "z>U", "U>g", "g>s", "s>z0", "z0>D", "D>x",
+    { p: "s:b>U:b", via: [[null, 335], [280, null]], k: "loop", back: true, l: "z_r", at: [452, 328] }],
+};
+export const sdTrain = {
+  id: "sd-train", title: "Une itération d’entraînement", w: 1080, h: 320,
+  nodes: {
+    x: ["data", 58, 150, 90, 52, "x", "3×512×512", { info: { r: "Une image d’entraînement. Dans mon repo, 1×32×32." } }],
+    E: ["conv", 190, 150, 116, 84, "Encodeur ℰ", "34 M, ↓8", { ...gel, trap: 0.9, to: "vae", info: { c: "stable_diffusion/text2img/text_to_image.py#52-55", i: "3×512×512", o: "4×64×64", r: "Entraîné en premier, puis gelé. Il ne sert pas à la génération depuis un texte." } }],
+    z0: ["data", 345, 150, 90, 50, "z_0", "4×64×64", { info: { c: "stable_diffusion/utils/latent_scale.py#16-21", r: "16 384 valeurs, contre 786 432 pour l’image. Le facteur 0,18215 ramène son écart-type près de 1." } }],
+    q: ["norm", 505, 150, 170, 58, "Bruitage", "√ᾱ_t z_0 + √(1−ᾱ_t) ε", { info: { c: "stable_diffusion/text2img/text_to_image.py#71-73", r: "Le forward process en forme fermée, appliqué au latent, à un timestep tiré au hasard pour chaque image." } }],
+    e: ["data", 505, 45, 110, 40, "ε ~ N(0, I)", "", { fs: 13, info: { r: "Le bruit tiré : c’est la cible du U-Net." } }],
+    zt: ["data", 660, 150, 84, 50, "z_t", "4×64×64"],
+    U: ["attn", 810, 150, 150, 74, "U-Net  ε_θ", "860 M, entraîné", { to: "sd-unet", info: { c: "stable_diffusion/text2img/text_to_image.py#74", r: "Le seul réseau dont les poids sont mis à jour." } }],
+    l: ["norm", 1000, 150, 120, 60, "Perte", "‖ε − ε̂‖²", { info: { c: "stable_diffusion/text2img/text_to_image.py#75", r: "L’erreur quadratique sur le bruit, comme dans DDPM." } }],
+    y: ["data", 90, 265, 150, 50, "légende y", "vidée 1 fois sur 10", { fs: 13, info: { c: "stable_diffusion/text2img/text_to_image.py#66-69", r: "Avec une probabilité de 0,1, la légende est remplacée par la phrase vide, pour le CFG." } }],
+    tau: ["cond", 280, 265, 150, 58, "Text encoder τ", "CLIP ViT-L, 123 M", { ...gel, to: "sd-clip", info: { c: "stable_diffusion/text/clip_text.py#41-71", r: "Gelé. Dans mon repo, un petit encodeur entraîné avec le U-Net, ou les poids publiés de CLIP." } }],
+    ctx: ["cond", 460, 265, 110, 50, "contexte c", "77×768", { info: { r: "Lu par la cross-attention de chaque transformer." } }],
+  },
+  edges: ["x>E", { p: "E>z0", l: "×κ" }, "z0>q", "e>q", "q>zt", "zt>U", { p: "U>l", l: "ε̂" }, { p: "e:r>l:t" }, "y>tau", "tau>ctx",
+    { p: "ctx:r>U:b", k: "cond", l: "K, V de la cross-attention", at: [650, 258] }],
+};
+export const sdClip = {
+  id: "sd-clip", title: "L’encodeur de texte de CLIP", w: 1000, h: 260,
+  groups: [{ x: 330, y: 50, w: 470, h: 140, t: "12 couches" }],
+  nodes: {
+    i: ["data", 60, 130, 80, 50, "tokens", "77", { info: { c: "stable_diffusion/text/tokenizer.py#31-36", r: "Début, sous-mots du prompt, fin, puis padding. Le code officiel ne masque pas ce padding : le U-Net le lit aussi." } }],
+    e: ["lin", 190, 130, 130, 60, "Table", "49408 → 768", { info: { c: "stable_diffusion/text/clip_text.py#51-61", r: "Un vecteur appris par sous-mot, auquel s’ajoute un vecteur appris par position.", o: "77×768" } }],
+    p: ["cond", 190, 230, 130, 40, "positions", "77×768", { info: { c: "stable_diffusion/text/clip_text.py#52", r: "Un vecteur appris par position : la longueur est donc fixée à 77." } }],
+    n1: ["norm", 365, 130, 44, 46, "LN", ""],
+    a: ["attn", 465, 130, 120, 60, "Self-attention", "causale, 12 têtes", { info: { c: "stable_diffusion/text/clip_text.py#27", r: "Chaque token ne lit que lui-même et les précédents. Le token de fin est donc le premier à dépendre de toute la phrase.", m: "A_{ij}=0\\ \\text{si}\\ j>i" } }],
+    p1: ["op", 560, 130, 28, 28, "+", ""], n2: ["norm", 620, 130, 44, 46, "LN", ""],
+    m: ["lin", 715, 130, 100, 60, "MLP", "768 → 3072", { info: { c: "stable_diffusion/text/clip_text.py#29-33", r: "Appliqué à chaque token séparément." } }],
+    p2: ["op", 785, 130, 28, 28, "+", ""],
+    nf: ["norm", 850, 130, 60, 46, "LN", "", { info: { c: "stable_diffusion/text/clip_text.py#65-71", r: "Normalisation finale. SD 1.x lit la dernière couche ; SD 2.x et SDXL lisent l’avant-dernière." } }],
+    o: ["cond", 950, 130, 90, 50, "contexte", "77×768", { info: { r: "Un vecteur par token, et non un seul pour la phrase : la cross-attention peut pondérer chaque token séparément." } }],
+  },
+  edges: ["i>e", "p>e", "e>n1", "n1>a", "a>p1", "p1>n2", "n2>m", "m>p2", "p2>nf", "nf>o",
+    { p: "n1:t>p1:t", via: [[null, 82], [560, null]], k: "skip" }, { p: "n2:t>p2:t", via: [[null, 82], [785, null]], k: "skip" }],
+};
+const et = (x, y, k, t, s, to, r) => [k, x, y, 176, 62, t, s, { to, badge: /Transfo/.test(t) ? "tc" : "t", info: { r } }];
+export const sdUnet = {
+  id: "sd-unet", title: "Le U-Net de Stable Diffusion", w: 1000, h: 560,
+  nodes: {
+    z: ["data", 60, 80, 84, 48, "z_t", "4×64×64", { info: { r: "Le latent bruité." } }],
+    i: ["conv", 175, 80, 92, 50, "Conv 3×3", "4 → 320", { info: { c: "stable_diffusion/text2img/u_net_text.py#75-76", r: "Sa sortie est le premier des 12 skips." } }],
+    e0: et(330, 80, "attn", "2 × (Res + Transfo)", "320×64×64", "sd-etage", "4096 positions et 320 canaux : 3 % des paramètres du U-Net, 38 % du calcul."),
+    e1: et(330, 190, "attn", "2 × (Res + Transfo)", "640×32×32", "sd-etage", "Côté divisé par deux, canaux multipliés par deux."),
+    e2: et(330, 300, "attn", "2 × (Res + Transfo)", "1280×16×16", "sd-etage", "256 positions, 1280 canaux. Avec la résolution 8×8, 84 % des paramètres."),
+    e3: et(330, 410, "conv", "2 × Res", "1280×8×8", "sd-resblock", "Pas de transformer à cette résolution : en 8×8, seul le bottleneck en a un."),
+    m: et(520, 510, "attn", "Res + Transfo + Res", "1280×8×8", "spatialtr", "Le bottleneck : 64 positions, dont chacune correspond à 64×64 pixels de l’image."),
+    d3: et(710, 410, "conv", "3 × Res", "1280×8×8", "sd-resblock", "Trois blocs, contre deux dans l’encodeur : un par skip connection reçue."),
+    d2: et(710, 300, "attn", "3 × (Res + Transfo)", "1280×16×16", "spatialtr", "Chaque ResNet block reçoit une skip connection, concaténée à son entrée."),
+    d1: et(710, 190, "attn", "3 × (Res + Transfo)", "640×32×32", "spatialtr", "Même structure, à une résolution deux fois plus grande."),
+    d0: et(710, 80, "attn", "3 × (Res + Transfo)", "320×64×64", "spatialtr", "Même structure, à la résolution du latent."),
+    o: ["conv", 870, 80, 96, 50, "GN·SiLU\nConv 3×3", "", { info: { c: "stable_diffusion/text2img/u_net_text.py#105-111", r: "Convolution finale initialisée à zéro : au départ, le réseau prédit 0." } }],
+    x: ["data", 970, 80, 80, 48, "ε̂", "4×64×64", { info: { r: "Le bruit prédit." } }],
+  },
+  edges: ["z>i", "i>e0", { p: "e0>e1", l: "↓2" }, { p: "e1>e2", l: "↓2" }, { p: "e2>e3", l: "↓2" }, { p: "e3:b>m:l" }, { p: "m:r>d3:b" }, { p: "d3>d2", l: "↑2" }, { p: "d2>d1", l: "↑2" }, { p: "d1>d0", l: "↑2" }, "d0>o", "o>x",
+    ...[0, 1, 2, 3].map(k => ({ p: `e${k}:r>d${k}:l`, k: "skip", l: "3 skips" })),
+  ],
+  notes: [{ x: 50, y: 484, a: "start", t: "temps, dans chaque Res" }, { x: 50, y: 514, a: "start", t: "contexte 77×768, dans chaque Transfo" }],
+  marks: [{ x: 34, y: 480 }, { x: 34, y: 510, t: "c" }],
+};
+export const sdEtage = {
+  id: "sd-etage", title: "Une résolution de l’encodeur", w: 1000, h: 320,
+  nodes: {
+    x: ["data", 60, 160, 90, 48, "h", "320×32×32", { info: { r: "Features de la résolution précédente, déjà réduites." } }],
+    r1: ["conv", 200, 160, 120, 60, "ResNet block", "320 → 640", { badge: "t", to: "sd-resblock", info: { c: "stable_diffusion/text2img/u_net_text.py#18-21", r: "Double le nombre de canaux. Il reçoit le timestep, pas le texte." } }],
+    t1: ["attn", 360, 160, 120, 60, "Transformer", "640", { badge: "c", to: "spatialtr", info: { c: "stable_diffusion/text2img/spatial_transformer.py#37-56", r: "Reçoit le texte, pas le timestep : le niveau de bruit ne lui parvient que par les features." } }],
+    r2: ["conv", 520, 160, 120, 60, "ResNet block", "640 → 640", { badge: "t", to: "sd-resblock", info: { r: "Second ResNet block, à nombre de canaux constant." } }],
+    t2: ["attn", 680, 160, 120, 60, "Transformer", "640", { badge: "c", to: "spatialtr", info: { r: "Second transformer." } }],
+    d: ["res", 830, 160, 110, 56, "↓2 Conv 3×3", "640×16×16", { info: { c: "stable_diffusion/text2img/u_net_text.py#87-89", r: "Convolution de pas 2. Sa sortie est elle aussi transmise par une skip connection." } }],
+    s1: ["data", 360, 50, 90, 40, "skip", ""], s2: ["data", 680, 50, 90, 40, "skip", ""], s3: ["data", 950, 50, 90, 40, "skip", "", { info: { r: "Trois skip connections par résolution, contre une seule dans mon U-Net de DDPM." } }],
+    y: ["data", 950, 160, 90, 48, "sortie", "640×16×16"],
+  },
+  edges: ["x>r1", "r1>t1", "t1>r2", "r2>t2", "t2>d", "d>y", { p: "t1:t>s1:b", k: "skip" }, { p: "t2:t>s2:b", k: "skip" }, { p: "y:t>s3:b", k: "skip" }],
+  notes: [{ x: 160, y: 236, a: "start", t: "timestep embedding, 1280" }, { x: 440, y: 236, a: "start", t: "contexte texte, 77×768" }],
+  marks: [{ x: 144, y: 232 }, { x: 424, y: 232, t: "c" }],
+};
+export const sdCroisee = {
+  id: "sd-croisee", title: "La cross-attention, premier étage", w: 1000, h: 300,
+  nodes: {
+    h: ["data", 70, 80, 104, 50, "image", "4096×320", { info: { r: "La carte 64×64 aplatie : un token par position." } }],
+    c: ["cond", 70, 230, 104, 50, "texte", "77×768", { info: { r: "Le contexte de CLIP." } }],
+    q: ["lin", 235, 80, 110, 50, "W_Q", "320 → 320", { info: { c: "stable_diffusion/utils/attention.py#28", r: "Projette chaque position de l’image en une requête." } }],
+    k: ["lin", 235, 200, 110, 46, "W_K", "768 → 320", { info: { c: "stable_diffusion/utils/attention.py#29", r: "Projette chaque token de texte en une clé, à la même dimension que les requêtes." } }],
+    v: ["lin", 235, 270, 110, 46, "W_V", "768 → 320", { info: { c: "stable_diffusion/utils/attention.py#30", r: "Projette chaque token de texte en une valeur, le contenu transmis à l’image." } }],
+    a: ["attn", 450, 130, 170, 64, "softmax", "QK^T / √40", { info: { c: "stable_diffusion/utils/attention.py#32", o: "8×4096×77", r: "Chaque ligne est une distribution de probabilité sur les 77 tokens. Chaque colonne montre où un token est lu dans l’image.", m: "A=\\mathrm{softmax}\\!\\left(QK^\\top/\\sqrt{40}\\right)" } }],
+    m: ["op", 610, 200, 34, 34, "×", "", { info: { r: "Moyenne des valeurs, pondérée par A." } }],
+    w: ["lin", 740, 200, 110, 50, "W_O", "320 → 320", { info: { c: "stable_diffusion/utils/attention.py#33", r: "Combine les sorties des 8 têtes, de dimension 40." } }],
+    o: ["data", 890, 200, 104, 50, "image", "4096×320", { info: { r: "Même forme qu’à l’entrée, quelle que soit la longueur du texte." } }],
+  },
+  edges: ["h>q", { p: "c:r>k:l" }, { p: "c:r>v:l" }, { p: "q:r>a:l-14" }, { p: "k:r>a:l+14" }, { p: "a:r>m:t", l: "8×4096×77", at: [640, 122] }, { p: "v:r>m:b" }, "m>w", "w>o"],
+};
+export const sdDecodeur = {
+  id: "sd-decodeur", title: "Le décodeur du VAE", w: 1060, h: 260,
+  nodes: {
+    z: ["data", 60, 120, 84, 50, "z_0", "4×64×64", { info: { r: "Déjà divisé par 0,18215." } }],
+    i: ["conv", 170, 120, 100, 54, "Conv 1×1\nConv 3×3", "4 → 512", { info: { r: "Passe de 4 à 512 canaux, à résolution constante." } }],
+    m: ["attn", 300, 120, 120, 60, "Res + Attn + Res", "512×64×64", { info: { r: "La seule attention du décodeur, à une tête, sur 4096 positions : elle relie des régions éloignées." } }],
+    u3: ["conv", 440, 120, 100, 66, "3 × Res, ↑2", "512×128×128", { trap: -0.92, info: { r: "Ni timestep, ni texte, ni skip connection avec l’encodeur : l’image ne dépend que de z." } }],
+    u2: ["conv", 570, 120, 100, 80, "3 × Res, ↑2", "512×256×256", { trap: -0.92, info: { r: "Interpolation au plus proche voisin, puis Conv 3×3 : moins d’artefacts en damier qu’avec une convolution transposée." } }],
+    u1: ["conv", 705, 120, 106, 94, "3 × Res, ↑2", "256×512×512", { trap: -0.92, info: { r: "Atteint la pleine résolution, où les activations occupent le plus de mémoire." } }],
+    u0: ["conv", 845, 120, 106, 108, "3 × Res", "128×512×512", { info: { r: "Trois ResNet blocks à pleine résolution." } }],
+    x: ["data", 990, 120, 92, 60, "image", "3×512×512", { info: { r: "GroupNorm, SiLU, puis une dernière convolution vers 3 canaux." } }],
+  },
+  edges: ["z>i", "i>m", "m>u3", "u3>u2", "u2>u1", "u1>u0", "u0>x"],
+};
+export const sdResblock = {
+  id: "sd-resblock", title: "Le ResNet block de Stable Diffusion", w: 1100, h: 330,
+  nodes: {
+    x: ["data", 60, 150, 84, 46, "x", "C_{in}×H×W"],
+    n1: ["norm", 180, 150, 100, 46, "GroupNorm", "32 groupes", { info: { r: "32 groupes, quel que soit le nombre de canaux. Mon U-Net de DDPM en utilise 8, car il a moins de canaux." } }],
+    a1: ["norm", 274, 150, 60, 46, "SiLU", ""],
+    c1: ["conv", 376, 150, 104, 52, "Conv 3×3", "C_{in} → C_{out}"],
+    p1: ["op", 480, 150, 32, 32, "+", ""],
+    n2: ["norm", 584, 150, 100, 46, "GroupNorm", "32 groupes"], a2: ["norm", 696, 150, 90, 46, "SiLU", "dropout", { info: { r: "Le dropout existe dans le code, mais SD 1.x le règle à 0." } }],
+    c2: ["zero", 808, 150, 104, 52, "Conv 3×3", "C_{out} → C_{out}", { info: { c: "stable_diffusion/text2img/u_net_text.py#19-21", r: "Initialisée à zéro : au début de l’entraînement, la branche résiduelle est nulle et le bloc se réduit à sa connexion directe." } }],
+    p2: ["op", 916, 150, 32, 32, "+", "", { info: { r: "Somme de la connexion directe et de la branche résiduelle, nulle à l’initialisation.", m: "y=x+0" } }], y: ["data", 1020, 150, 90, 46, "y", "C_{out}×H×W"],
+    res: ["conv", 480, 45, 210, 40, "Conv 1×1 ou identité", "", { info: { r: "Une Conv 1×1 quand le nombre de canaux change, ce qui est le cas dans tout le décodeur, à cause des skip connections concaténées." } }],
+    te: ["cond", 60, 275, 84, 46, "t_{emb}", "1280", { info: { c: "stable_diffusion/text2img/u_net_text.py#56-62", r: "Dimension : quatre fois le nombre de canaux de base, 320." } }], ta: ["norm", 195, 275, 60, 46, "SiLU", ""], tl: ["lin", 330, 275, 120, 52, "Linear", "1280 → C_{out}"],
+  },
+  edges: ["x>n1", "n1>a1", "a1>c1", "c1>p1", "p1>n2", "n2>a2", "a2>c2", "c2>p2", "p2>y",
+    { p: "x:t>res:l", k: "skip" }, { p: "res:r>p2:t", k: "skip" }, { p: "te>ta", k: "cond" }, { p: "ta>tl", k: "cond" }, { p: "tl:r>p1:b", k: "cond" }],
+};
+export const geglu = {
+  id: "geglu", title: "GEGLU : un MLP avec une porte par canal", w: 980, h: 250,
+  nodes: {
+    x: ["data", 66, 120, 92, 50, "token", "320", { info: { r: "Le même MLP s’applique à chaque token séparément." } }],
+    l1: ["lin", 215, 120, 120, 60, "Linear", "320 → 2560", { info: { c: "stable_diffusion/text2img/spatial_transformer.py#12", r: "Une seule couche linéaire calcule le contenu a et la porte b." } }],
+    a: ["data", 400, 60, 110, 46, "a", "1280, le contenu"], b: ["data", 400, 180, 110, 46, "b", "1280, la porte"],
+    g: ["norm", 550, 180, 90, 46, "GELU", "", { info: { c: "stable_diffusion/text2img/spatial_transformer.py#17", r: "Proche de 0 quand b est négatif, proche de b quand il est positif." } }],
+    m: ["op", 665, 120, 34, 34, "×", "", { info: { c: "stable_diffusion/text2img/spatial_transformer.py#15-17", r: "Chaque canal du contenu est multiplié par sa porte, qui dépend elle-même du token.", m: "a\\odot\\mathrm{GELU}(b)" } }],
+    l2: ["lin", 790, 120, 120, 60, "Linear", "1280 → 320"], y: ["data", 920, 120, 80, 50, "token", "320"],
+  },
+  edges: ["x>l1", { p: "l1:r>a:l" }, { p: "l1:r>b:l" }, "b>g", { p: "a:r>m:t" }, { p: "g:r>m:b" }, "m>l2", "l2>y"],
+};
