@@ -2,6 +2,8 @@
 
 Mes notes sur les modèles de diffusion : les maths, les architectures en schémas-blocs et le code, de DDPM à Stable Diffusion, puis SDXL, SD3, FLUX et la vidéo.
 
+**Le site : <https://molalexandre.github.io/Explained-stable-diffusion/>**
+
 L'accueil est une carte : 7 questions, 17 idées. Un clic sur une idée ouvre sa fiche (le problème, l'idée, ce qu'on y gagne), un second ouvre sa page.
 
 | Page | Idées |
