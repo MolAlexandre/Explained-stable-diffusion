@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="fr" data-ref="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stable Diffusion · Diffusion</title>
+<meta name="description" content="Stable Diffusion est un modèle de diffusion latente conditionné par un texte&nbsp;: un VAE définit le latent, CLIP encode le prompt, et un U‑Net débruite le latent. Le U‑Net, évalué à chaque pas, représente 97&nbsp;% du calcul. SDXL concentre ses transformers aux basses résolutions, et reçoit en condition la taille et le cadrage des images d’entraînement.">
+<meta property="og:description" content="Stable Diffusion est un modèle de diffusion latente conditionné par un texte&nbsp;: un VAE définit le latent, CLIP encode le prompt, et un U‑Net débruite le latent. Le U‑Net, évalué à chaque pas, représente 97&nbsp;% du calcul. SDXL concentre ses transformers aux basses résolutions, et reçoit en condition la taille et le cadrage des images d’entraînement.">
+<meta property="og:title" content="Stable Diffusion">
+<meta property="og:site_name" content="Diffusion">
+<meta name="theme-color" content="#edf1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#111714" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="assets/img/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/polices.css">
+<link rel="stylesheet" href="assets/css/palette.css">
+<link rel="stylesheet" href="assets/css/site.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/averia-serif-libre-400.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/literata.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/alegreya-sans-400.woff2">
+<link rel="stylesheet" href="assets/css/hauteurs.css">
+<link rel="modulepreload" href="assets/js/theme/page.js">
+<link rel="modulepreload" href="assets/js/theme/place.js">
+<link rel="modulepreload" href="assets/js/theme/preuve.js">
+<link rel="modulepreload" href="assets/js/theme/maths.js">
+<link rel="modulepreload" href="assets/js/theme/ponctuation.js">
+<link rel="modulepreload" href="assets/js/figures/index.js">
+<link rel="modulepreload" href="assets/js/figures/graphe.js">
+<link rel="modulepreload" href="assets/js/figures/monde.js">
+<link rel="modulepreload" href="assets/js/figures/forward.js">
+<link rel="modulepreload" href="assets/js/figures/stable-diffusion.js">
+
+<script type="module" src="assets/js/bruit.js"></script>
+<link rel="modulepreload" href="assets/js/blocs.js">
+<script>function relancer(u,n){n=n||0;try{if(n>5||Date.now()-(sessionStorage.getItem("relance")||0)<3e4)return}catch(e){return}setTimeout(function(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;sessionStorage.setItem("relance",Date.now());location.reload()}).catch(function(){relancer(u,n+1)})},500*Math.pow(2,n))}</script>
+<script>(function(d){d.classList.add("js");try{var t=localStorage.getItem("theme");if(t)d.dataset.theme=t}catch(e){}})(document.documentElement)</script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script defer="" src="assets/katex/katex.min.js" onerror="relancer(this.src)"></script>
+<script>formulesBrutes=setTimeout(function(){document.documentElement.classList.add("brut")},9000)</script>
+</head>
+<body class="chapitre">
+<a class="saut" href="#contenu">Aller au contenu</a>
+<header class="entete">
+  <div class="barre">
+    <a class="marque" href="index.html" title="Retour à la carte">Diffusion</a>
+    <button type="button" class="ouvre-pages" popovertarget="pages"><i class="num">6</i>Stable Diffusion</button>
+    <nav id="pages" popover="" aria-label="Les sept pages">
+      <a href="debruiter.html"><i class="num">1</i>DDPM</a>
+      <a href="echantillonner.html"><i class="num">2</i>Échantillonner</a>
+      <a href="reseau.html"><i class="num">3</i>Réseau</a>
+      <a href="latent.html"><i class="num">4</i>Latent</a>
+      <a href="controle.html"><i class="num">5</i>Contrôle</a>
+      <a href="stable-diffusion.html" aria-current="page"><i class="num">6</i>Stable Diffusion</a>
+      <a href="flots.html"><i class="num">7</i>Et depuis</a>
+    </nav>
+    <a class="depot" href="https://github.com/MolAlexandre/diffusion_models">Code</a>
+    <button type="button" class="theme" aria-label="Passer du clair au sombre"><svg viewbox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"></path></svg></button>
+  </div>
+</header>
+<noscript><p class="sans-js">Les schémas et les équations sont dessinés par JavaScript. Sans lui, tout le texte reste lisible et les équations s’affichent en LaTeX.</p></noscript>
+<div class="bandeau" aria-hidden="true"><canvas class="bruit" data-t="380" data-depuis="510" data-duree="1200" data-bande="" data-grain="1"></canvas><p class="niveau"><i>x<sub>t</sub></i>, <i>t</i> = <span data-bruit-t="">380</span></p></div>
+<div class="plan">
+  <aside class="repere">
+    <nav aria-label="Dans cette page">
+<ul>
+<li><a href="#sd"><span class="num">13</span><span>Stable Diffusion</span></a>
+<ul>
+<li><a href="#trois-réseaux-un-seul-dans-la-boucle"><span>Trois réseaux, un seul dans la boucle</span></a></li>
+<li><a href="#entrainement"><span>L’entraînement&nbsp;: seul le U‑Net apprend</span></a></li>
+<li><a href="#generation"><span>La génération&nbsp;: du prompt à l’image</span></a></li>
+<li><a href="#dans-le-unet"><span>Dans le U‑Net&nbsp;: le timestep par addition, le texte par attention</span></a></li>
+<li><a href="#img2img"><span>Img2img&nbsp;: partir d’une image existante</span></a></li>
+<li><a href="#limites-sd"><span>Les limites</span></a></li>
+</ul></li>
+<li><a href="#sdxl"><span class="num">14</span><span>SDXL</span></a>
+<ul>
+<li><a href="#attention-basse-resolution"><span>L’attention se concentre à basse résolution</span></a></li>
+<li><a href="#deux-text-encoders"><span>Deux text encoders, et un vecteur global</span></a></li>
+<li><a href="#micro-conditioning"><span>Le micro-conditioning&nbsp;: décrire le cadrage de chaque image</span></a></li>
+</ul></li>
+<li><a href="#a-retenir"><span>À retenir</span></a></li>
+<li><a href="#sources"><span>Sources</span></a></li>
+</ul>
+    </nav>
+    <button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button>
+  </aside>
+  <main id="contenu">
+    <header class="tete">
+      <h1>Comment Stable Diffusion est-⁠il construit ?</h1>
+      <p class="chapeau">Stable Diffusion est un modèle de diffusion latente conditionné par un texte&nbsp;: un VAE définit le latent, CLIP encode le prompt, et un U‑Net débruite le latent. Le U‑Net, évalué à chaque pas, représente 97&nbsp;% du calcul. SDXL concentre ses transformers aux basses résolutions, et reçoit en condition la taille et le cadrage des images d’entraînement.</p>
+      <ul class="fiche">
+        <li><b>Mon code</b> <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text/clip_text.py" title="stable_diffusion/text/clip_text.py">clip_text.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/u_net_text.py" title="stable_diffusion/text2img/u_net_text.py">u_net_text.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py" title="stable_diffusion/text2img/text_to_image.py">text_to_image.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/sdxl/sdxl.py" title="stable_diffusion/sdxl/sdxl.py">sdxl.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/sdxl/micro_conditioning.py" title="stable_diffusion/sdxl/micro_conditioning.py">micro_conditioning.py</a></li>
+        <li><b>Papiers</b> <a href="https://arxiv.org/abs/2112.10752">Rombach et al., 2022</a>, <a href="https://github.com/CompVis/stable-diffusion">Code officiel</a>, <a href="https://arxiv.org/abs/2307.01952">SDXL, 2023</a></li>
+        <li class="etroit"><button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button></li>
+      </ul>
+      <nav class="idees" aria-label="Les idées de cette page">
+        <a href="#sd"><b class="num">13</b> Stable Diffusion</a>
+        <a href="#sdxl"><b class="num">14</b> SDXL</a>
+      </nav>
+    </header>
+<section id="sd" class="level2" data-n="13" data-grand="1">
+<h2 data-n="13" data-grand="1"><span class="num">13</span> Stable Diffusion</h2>
+<div class="sous-titre seul"><p class="phrase">la diffusion d’un latent, conditionnée par un texte</p></div>
+<figure class="fig wide" data-fig="sd-trajet"><div class="cadre"></div>
+<figcaption>
+<p>Le trajet complet, du prompt et du bruit à l’image. À chaque pas de la boucle, un latent <span class="math inline">z_t</span> de 64×64 devient <span class="math inline">z_r</span>, moins bruité. Les pourcentages sont des parts du calcul total. Les latents sont dessinés en fausses couleurs.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> On veut générer une image de 512×512 pixels à partir d’un texte. En pixels, chaque évaluation du réseau coûte trop cher à cette résolution&nbsp;: DALL‑E 2 et Imagen, en 2022, génèrent une petite image, puis l’agrandissent par des modèles de super‑résolution.</li>
+<li><strong>L’idée.</strong> Composer trois réseaux entraînés séparément&nbsp;: un VAE, qui définit le latent, un text encoder gelé, et un U‑Net, qui débruite le latent en lisant le texte par cross-attention. Seul le U‑Net est évalué à chaque pas.</li>
+<li><strong>Ce qu’on y gagne.</strong> La haute résolution n’est traitée qu’une fois, par le décodeur, et une image de 512×512 se génère en 50 pas sur une seule carte graphique. La qualité reste bornée par ce que le VAE et le text encoder conservent.</li>
+</ul>
+</div>
+<section id="trois-réseaux-un-seul-dans-la-boucle" class="level3">
+<h3>Trois réseaux, un seul dans la boucle</h3>
+<p>Soit <span class="math inline">y</span> un prompt et <span class="math inline">x\in\mathbb R^{3\times512\times512}</span> une image. On cherche à échantillonner <span class="math inline">q(x\mid y)</span>⁠. Stable Diffusion apprend la distribution d’un latent de <span class="math inline">x</span> sachant le texte, puis décode ce latent.</p>
+<div id="modele-sd" class="definition">
+<p><span class="enonce"><strong>Définition 6.1 (Stable Diffusion).</strong></span> Soit <span class="math inline">\mathcal E</span> et <span class="math inline">\mathcal D</span> l’encodeur et le décodeur d’un <a href="latent.html#vae">VAE</a> déjà entraîné, <span class="math inline">\kappa&gt;0</span> son <a href="latent.html#echelle-latent">facteur d’échelle</a>, et <span class="math inline">\tau</span> un text encoder gelé. On note <span class="math inline">z_0=\kappa\,\mathcal E(x)</span> le latent et <span class="math inline">c=\tau(y)</span> le contexte. Le modèle est une diffusion conditionnelle sur <span class="math inline">z_0</span>&nbsp;: un réseau <span class="math inline">\varepsilon_\theta(z_t,t,c)</span> prédit le bruit <span class="math inline">\varepsilon</span> contenu dans</p>
+<p><span class="math display">z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,</span><span class="math display">\varepsilon\sim\mathcal N(0,I)</span></p>
+<p>Pour générer, un sampler mène de <span class="math inline">z_T\sim\mathcal N(0,I)</span> à <span class="math inline">z_0</span>⁠, et l’image est <span class="math inline">\mathcal D(z_0/\kappa)</span>⁠.</p>
+</div>
+<p>Stable Diffusion n’introduit donc aucun principe nouveau. La théorie des pages <a href="debruiter.html">1</a> et <a href="echantillonner.html">2</a> s’applique telle quelle, avec <span class="math inline">z_0</span> à la place de <span class="math inline">x_0</span>⁠, et le réseau estime le <a href="echantillonner.html#score">score</a> de <span class="math inline">z_t</span> <a href="controle.html#debruiteur-conditionnel">sachant le texte</a>. Deux choses changent par rapport au modèle texte-image de l’<a href="https://arxiv.org/abs/2112.10752">article de diffusion latente</a>&nbsp;: le text encoder, repris de CLIP et gelé au lieu d’être entraîné avec le U‑Net, et l’entraînement, mené jusqu’en 512×512 sur un sous-ensemble de LAION‑5B.</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Réseau</th>
+<th style="text-align: left;">Reçoit</th>
+<th style="text-align: left;">Rend</th>
+<th style="text-align: right;">Paramètres</th>
+<th style="text-align: left;">Entraînement</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">VAE, encodeur <span class="math inline">\mathcal E</span></td>
+<td style="text-align: left;">image, 3×512×512</td>
+<td style="text-align: left;">latent, 4×64×64</td>
+<td style="text-align: right;">34 M</td>
+<td style="text-align: left;">en premier, sans texte, puis gelé</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">VAE, décodeur <span class="math inline">\mathcal D</span></td>
+<td style="text-align: left;">latent, 4×64×64</td>
+<td style="text-align: left;">image, 3×512×512</td>
+<td style="text-align: right;">49 M</td>
+<td style="text-align: left;">avec l’encodeur, puis gelé</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Text encoder <span class="math inline">\tau</span>&nbsp;: CLIP ViT‑L/14</td>
+<td style="text-align: left;">77 tokens</td>
+<td style="text-align: left;">contexte <span class="math inline">c</span>⁠, 77×768</td>
+<td style="text-align: right;">123 M</td>
+<td style="text-align: left;">par OpenAI, sur des paires image et légende&nbsp;; gelé</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="reseau.html#unet">U‑Net</a> <span class="math inline">\varepsilon_\theta</span></td>
+<td style="text-align: left;"><span class="math inline">z_t</span>⁠, 4×64×64&nbsp;; <span class="math inline">t</span>&nbsp;; <span class="math inline">c</span></td>
+<td style="text-align: left;">bruit prédit, 4×64×64</td>
+<td style="text-align: right;">860 M</td>
+<td style="text-align: left;">le seul que l’on entraîne ici</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Ces réseaux ne communiquent que par le latent et le contexte. On peut donc changer de sampler, ou améliorer le décodeur, sans réentraîner le U‑Net.</p>
+<p><strong>Pourquoi entraîner le VAE à part.</strong> Entraînés ensemble, l’autoencodeur et le débruiteur auraient des objectifs contraires, car le latent le plus facile à débruiter est celui qui contient le moins d’information (<a href="https://arxiv.org/abs/2504.10483">Leng et al., 2025</a> le mesurent). Il faudrait alors pondérer la reconstruction et la génération l’une par rapport à l’autre. En deux étapes, cette pondération disparaît, et le même autoencodeur sert à plusieurs modèles.</p>
+<p><strong>Pourquoi geler le text encoder.</strong> CLIP a déjà appris à <a href="controle.html#ce-que-clip-apporte">associer les mots à leur contenu visuel</a>, sur 400 millions de couples. Gelé, il ne demande aucun gradient et ajoute très peu de calcul à l’entraînement.</p>
+</section>
+<section id="entrainement" class="level3">
+<h3>L’entraînement&nbsp;: seul le U‑Net apprend</h3>
+<p>On minimise la <a href="debruiter.html#perte-simple">perte de DDPM</a> sur le latent, avec le contexte en entrée&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">\mathcal L=\mathbb E_{x,y,t,\varepsilon}\,\big\lVert\varepsilon-\varepsilon_\theta(z_t,t,c)\big\rVert^2</span></p>
+</div>
+<figure class="schema wide" data-schema="sd-train"><div class="cadre"></div>
+<figcaption>
+<p>L’image et sa légende traversent chacune un réseau gelé&nbsp;; le gradient de la perte ne met à jour que le U‑Net.</p>
+</figcaption>
+</figure>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 9&nbsp;: entraînement</strong></p>
+<ol type="1">
+<li><strong>répéter</strong></li>
+<li><span class="dans"><span class="math inline">(x,y)</span>&nbsp;: une image et sa légende</span></li>
+<li><span class="dans">avec probabilité 0,1&nbsp;: <span class="math inline">y</span> = la phrase vide</span></li>
+<li><span class="dans"><span class="math inline">z_0=\kappa\,\mathcal E(x)</span>⁠, <span class="math inline">\ c=\tau(y)</span></span></li>
+<li><span class="dans"><span class="math inline">t\sim\mathcal U(\{1,\dots,T\})</span>⁠, <span class="math inline">\ \varepsilon\sim\mathcal N(0,I)</span></span></li>
+<li><span class="dans"><span class="math inline">z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon</span></span></li>
+<li><span class="dans">descente de gradient sur <span class="math inline">{\nabla_\theta\,\lVert\varepsilon-\varepsilon_\theta(z_t,t,c)\rVert^2}</span></span></li>
+<li><strong>jusqu’à</strong> convergence</li>
+</ol>
+</div>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L62-L75"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 62 à 75</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> compute_loss(<span class="va">self</span>, x0: torch.Tensor, captions: <span class="bu">list</span>[<span class="bu">str</span>], p_uncond: <span class="bu">float</span> <span class="op">=</span> <span class="fl">0.1</span>, <span class="op">**</span>extra):</span>
+<span>    z0 <span class="op">=</span> <span class="va">self</span>.encode_image(x0)</span>
+<span>    B <span class="op">=</span> z0.shape[<span class="dv">0</span>]</span>
+<span></span>
+<span>    <span class="co"># Une légende sur dix est vidée : le même réseau apprend aussi à prédire sans texte, pour le CFG</span></span>
+<span>    dropped <span class="op">=</span> torch.rand(B) <span class="op">&lt;</span> p_uncond</span>
+<span>    captions <span class="op">=</span> [<span class="st">""</span> <span class="cf">if</span> drop <span class="cf">else</span> c <span class="cf">for</span> c, drop <span class="kw">in</span> <span class="bu">zip</span>(captions, dropped)]</span>
+<span>    cond <span class="op">=</span> <span class="va">self</span>.encode_text(captions, <span class="op">**</span>extra)</span>
+<span></span>
+<span>    t <span class="op">=</span> torch.randint(<span class="dv">0</span>, <span class="bu">len</span>(<span class="va">self</span>.scheduler.betas), (B,), device<span class="op">=</span><span class="va">self</span>.device)</span>
+<span>    noise <span class="op">=</span> torch.randn_like(z0)</span>
+<span>    z_t <span class="op">=</span> <span class="va">self</span>.scheduler.q_sample(z0, t, noise)</span>
+<span>    pred_noise <span class="op">=</span> <span class="va">self</span>.model(z_t, t, <span class="op">**</span>cond)</span>
+<span>    <span class="cf">return</span> F.mse_loss(pred_noise, noise)</span></code></pre></div></div>
+</div>
+</div>
+<p>Deux lignes diffèrent de l’<a href="debruiter.html#algorithmes">algorithme 1</a>&nbsp;: la mise à l’échelle du latent (ligne 4), par le facteur <span class="math inline">\kappa=0{,}18215</span>⁠, et la légende effacée une fois sur dix (ligne 3), qui <a href="controle.html#cfg-algorithme">entraîne la prédiction sans prompt</a> dont le CFG a besoin.</p>
+</section>
+<section id="generation" class="level3">
+<h3>La génération&nbsp;: du prompt à l’image</h3>
+<p>Le prompt et la phrase vide sont encodés une seule fois. La boucle part de <span class="math inline">z_T</span>⁠. À chaque pas, le <a href="controle.html#guidage">CFG</a> combine la prédiction avec le prompt et la prédiction sans prompt, selon un poids <span class="math inline">w</span>⁠. Le sampler, par exemple <a href="echantillonner.html#sauter">DDIM</a>, passe alors du timestep <span class="math inline">t</span> au timestep retenu suivant, <span class="math inline">r</span>⁠. Le latent final est décodé une seule fois.</p>
+<figure class="schema wide" data-schema="sd-vue"><div class="cadre"></div>
+<figcaption>
+<p>Les réglages du script officiel&nbsp;: 50 pas et <span class="math inline">w=7{,}5</span>. Le <strong>+</strong> ouvre le détail d’une pièce.</p>
+</figcaption>
+</figure>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 10&nbsp;: du prompt à l’image</strong></p>
+<ol type="1">
+<li><span class="math inline">c=\tau(y)</span>⁠, <span class="math inline">\ c_\varnothing=\tau(\text{phrase vide})</span></li>
+<li><span class="math inline">z_T\sim\mathcal N(0,I)</span></li>
+<li><strong>pour</strong> chaque timestep retenu <span class="math inline">t</span>⁠, de <span class="math inline">T</span> vers 1 <strong>faire</strong></li>
+<li><span class="dans"><span class="math inline">\varepsilon_c=\varepsilon_\theta(z_t,t,c)</span>⁠, <span class="math inline">\ \varepsilon_\varnothing=\varepsilon_\theta(z_t,t,c_\varnothing)</span></span></li>
+<li><span class="dans"><span class="math inline">\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)</span></span></li>
+<li><span class="dans"><span class="math inline">z_r</span>&nbsp;: une transition de DDIM, avec <span class="math inline">\tilde\varepsilon</span></span></li>
+<li><strong>fin pour</strong></li>
+<li><strong>renvoyer</strong> <span class="math inline">\mathcal D(z_0/\kappa)</span></li>
+</ol>
+</div>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L87-L100"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 87 à 100</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># Le texte ne dépend pas de t : on l'encode une fois pour toute la boucle</span></span>
+<span>cond <span class="op">=</span> <span class="va">self</span>.encode_text(prompts, <span class="op">**</span>extra)</span>
+<span>uncond <span class="op">=</span> <span class="va">None</span></span>
+<span><span class="cf">if</span> guidance_scale <span class="op">!=</span> <span class="fl">1.0</span>:   <span class="co"># à w = 1 la prédiction sans condition disparaît, et le negative prompt avec</span></span>
+<span>    uncond <span class="op">=</span> <span class="va">self</span>.encode_text([negative_prompt] <span class="op">*</span> <span class="bu">len</span>(prompts), <span class="op">**</span>extra)</span>
+<span></span>
+<span><span class="cf">for</span> t_val, t_prev_val <span class="kw">in</span> <span class="bu">zip</span>(timesteps[:<span class="op">-</span><span class="dv">1</span>], timesteps[<span class="dv">1</span>:]):</span>
+<span>    t <span class="op">=</span> torch.full((<span class="bu">len</span>(z),), t_val, device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    t_prev <span class="op">=</span> torch.full((<span class="bu">len</span>(z),), t_prev_val, device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    pred_noise <span class="op">=</span> <span class="va">self</span>.guided_noise(z, t, cond, uncond, guidance_scale)</span>
+<span>    z <span class="op">=</span> <span class="va">self</span>.ddim.ddim_step(t, t_prev, z, pred_noise, eta, clip<span class="op">=</span><span class="va">False</span>)</span>
+<span>    <span class="cf">if</span> mask <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span>        z <span class="op">=</span> mask <span class="op">*</span> z <span class="op">+</span> (<span class="dv">1</span> <span class="op">-</span> mask) <span class="op">*</span> <span class="va">self</span>.scheduler.q_sample(z0, t_prev)  <span class="co"># autour du trou, l'image d'origine</span></span>
+<span><span class="cf">return</span> <span class="va">self</span>.decode(z)</span></code></pre></div></div>
+</div>
+</div>
+<p><strong>Ce que coûte une image.</strong> Une évaluation du U‑Net demande 402 milliards de multiplications‑additions. Le CFG en exige deux par pas, donc cent pour 50 pas. Le décodeur demande 1&nbsp;257 milliards de multiplications‑additions, une seule fois, soit 3&nbsp;% du total&nbsp;; le text encoder, moins de 0,1&nbsp;%. En pixels, une seule évaluation de ce U‑Net coûterait 680 fois plus, surtout à cause de la <a href="reseau.html#cout-attention">self-attention</a>.</p>
+</section>
+<section id="dans-le-unet" class="level3">
+<h3>Dans le U‑Net&nbsp;: le timestep par addition, le texte par attention</h3>
+<figure class="schema zoom wide" data-schema="sd-unet" data-parent="sd-vue" data-noeud="U"><div class="cadre"></div>
+<figcaption>
+<p>Quatre résolutions, 12 skip connections, 16 blocs transformer. <strong>t</strong> marque les blocs qui reçoivent le timestep, <strong>c</strong> ceux qui lisent le texte.</p>
+</figcaption>
+</figure>
+<p>Le U‑Net est celui de la <a href="reseau.html#unet">page 3</a>, élargi&nbsp;: 320 canaux en 64×64, puis 640, 1280 et 1280 en 32×32, 16×16 et 8×8. À chaque résolution, l’encodeur enchaîne deux fois un ResNet block et un transformer. Chaque étage transmet trois skip connections&nbsp;: son entrée, puis la sortie de chacune de ces deux paires. Le décodeur enchaîne donc trois paires, une par skip connection. En 8×8, il n’y a que des ResNet blocks, sauf dans le bottleneck, qui garde un transformer.</p>
+<p>Les deux conditions n’ont pas la même nature, et n’entrent donc pas au même endroit.</p>
+<ul>
+<li><strong>Le timestep est le même pour toutes les positions.</strong> Son embedding, de dimension 1280, est projeté puis ajouté aux features dans chaque ResNet block.</li>
+<li><strong>Le texte doit être lu différemment selon la position.</strong> Chaque transformer applique une self-attention entre positions, une <a href="controle.html#attention-croisee">cross-attention</a> dont les clés et les valeurs viennent de <span class="math inline">c</span>⁠, puis un MLP.</li>
+</ul>
+<details class="aparte"><summary>
+<span>Une résolution de l’encodeur en détail, et le code d’une évaluation du U‑Net</span>
+</summary><div class="corps">
+<figure class="schema zoom wide" data-schema="sd-etage" data-parent="sd-unet" data-noeud="e1"><div class="cadre"></div>
+<figcaption>
+<p>ResNet block et transformer alternent. Chacun des deux transformers et la convolution de réduction produisent une skip connection.</p>
+</figcaption>
+</figure>
+<p>Le MLP du transformer est un GEGLU&nbsp;: la moitié des canaux, passée dans une GELU, multiplie l’autre moitié.</p>
+<figure class="schema zoom wide" data-schema="geglu" data-parent="spatialtr" data-noeud="ff"><div class="cadre"></div>
+<figcaption>
+<p>Une même couche linéaire calcule le contenu <span class="math inline">a</span> et la porte <span class="math inline">b</span>&nbsp;; la sortie est <span class="math inline">a\odot\mathrm{GELU}(b)</span>.</p>
+</figcaption>
+</figure>
+<p>Dans mon code, l’encodeur empile les features et chaque bloc du décodeur en dépile une. Aux tailles de SD 1.5, <code>UNetText</code> a 859&nbsp;520&nbsp;964 paramètres, le compte exact du modèle publié.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/u_net_text.py#L113-L138"><code>stable_diffusion/text2img/u_net_text.py</code> <span>lignes 113 à 138</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> forward(<span class="va">self</span>, x: torch.Tensor, t: torch.Tensor, context: torch.Tensor, vector: torch.Tensor <span class="op">|</span> <span class="va">None</span> <span class="op">=</span> <span class="va">None</span>):</span>
+<span>    <span class="co"># x : (B, in_ch, H, W) | t : (B,) | context : (B, L, context_dim) | vector : (B, vector_dim)</span></span>
+<span>    t_emb <span class="op">=</span> <span class="va">self</span>.time_mlp(t)</span>
+<span>    <span class="cf">if</span> <span class="va">self</span>.vector_mlp <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span>        t_emb <span class="op">=</span> t_emb <span class="op">+</span> <span class="va">self</span>.vector_mlp(vector)</span>
+<span></span>
+<span>    x <span class="op">=</span> <span class="va">self</span>.init_conv(x)</span>
+<span>    skips <span class="op">=</span> [x]</span>
+<span>    <span class="cf">for</span> i, blocks <span class="kw">in</span> <span class="bu">enumerate</span>(<span class="va">self</span>.downs):</span>
+<span>        <span class="cf">for</span> block <span class="kw">in</span> blocks:</span>
+<span>            x <span class="op">=</span> block(x, t_emb, context)</span>
+<span>            skips.append(x)</span>
+<span>        <span class="cf">if</span> i <span class="op">&lt;</span> <span class="bu">len</span>(<span class="va">self</span>.downsamples):</span>
+<span>            x <span class="op">=</span> <span class="va">self</span>.downsamples[i](x)</span>
+<span>            skips.append(x)</span>
+<span></span>
+<span>    x <span class="op">=</span> <span class="va">self</span>.mid_1(x, t_emb, context)</span>
+<span>    x <span class="op">=</span> <span class="va">self</span>.mid_2(x, t_emb, context)</span>
+<span></span>
+<span>    <span class="cf">for</span> i, blocks <span class="kw">in</span> <span class="bu">enumerate</span>(<span class="va">self</span>.ups):</span>
+<span>        <span class="cf">for</span> block <span class="kw">in</span> blocks:</span>
+<span>            x <span class="op">=</span> block(torch.cat([x, skips.pop()], dim<span class="op">=</span><span class="dv">1</span>), t_emb, context)</span>
+<span>        <span class="cf">if</span> i <span class="op">&lt;</span> <span class="bu">len</span>(<span class="va">self</span>.upsamples):</span>
+<span>            x <span class="op">=</span> <span class="va">self</span>.upsamples[i](x)</span>
+<span></span>
+<span>    <span class="cf">return</span> <span class="va">self</span>.final_conv(x)</span></code></pre></div></div>
+</div></details>
+</section>
+<section id="img2img" class="level3">
+<h3>Img2img&nbsp;: partir d’une image existante</h3>
+<p>Pour modifier une image, on l’encode, on bruite son latent jusqu’à un timestep intermédiaire, puis on exécute la fin de la boucle avec le nouveau prompt. C’est la méthode <a href="https://arxiv.org/abs/2108.01073">SDEdit</a>.</p>
+<p>Le timestep de départ fixe ce qui est conservé, car le bruit masque d’abord les hautes fréquences, donc les détails&nbsp;; la composition et les couleurs ne disparaissent qu’à fort bruit. Il se règle par un paramètre, la <strong>strength</strong> <span class="math inline">s\in[0,1]</span>&nbsp;: sur <span class="math inline">N</span> pas prévus, seuls les <span class="math inline">sN</span> derniers sont exécutés. À <span class="math inline">s=0</span>⁠, on retrouve l’image, à l’erreur de reconstruction du VAE près. À <span class="math inline">s=0{,}75</span>⁠, la valeur du script officiel, le latent bruité garde 24&nbsp;% de l’amplitude du signal&nbsp;; à <span class="math inline">s=1</span>⁠, il n’en garde que 7&nbsp;%.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L109-L116"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 109 à 116</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> img2img(<span class="va">self</span>, x0: torch.Tensor, prompts: <span class="bu">list</span>[<span class="bu">str</span>], strength: <span class="bu">float</span> <span class="op">=</span> <span class="fl">0.75</span>, num_steps: <span class="bu">int</span> <span class="op">=</span> <span class="dv">50</span>, <span class="op">**</span>options):</span>
+<span>    <span class="co">"""On bruite l'image jusqu'à un niveau intermédiaire, puis on déroule la fin de la boucle avec le nouveau prompt."""</span></span>
+<span>    timesteps <span class="op">=</span> <span class="va">self</span>.ddim.set_timesteps(num_steps)</span>
+<span>    n <span class="op">=</span> <span class="bu">round</span>(strength <span class="op">*</span> (<span class="bu">len</span>(timesteps) <span class="op">-</span> <span class="dv">1</span>))  <span class="co"># strength 0 : l'image ne bouge pas, 1 : il n'en reste presque rien</span></span>
+<span>    timesteps <span class="op">=</span> timesteps[<span class="bu">len</span>(timesteps) <span class="op">-</span> <span class="dv">1</span> <span class="op">-</span> n:]</span>
+<span>    t_start <span class="op">=</span> torch.full((<span class="bu">len</span>(x0),), timesteps[<span class="dv">0</span>], device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    z <span class="op">=</span> <span class="va">self</span>.scheduler.q_sample(<span class="va">self</span>.encode_image(x0), t_start)</span>
+<span>    <span class="cf">return</span> <span class="va">self</span>.denoise(z, timesteps, prompts, <span class="op">**</span>options)</span></code></pre></div></div>
+</section>
+<section id="limites-sd" class="level3">
+<h3>Les limites</h3>
+<ul>
+<li><strong>Les détails fins.</strong> Un bloc de 8×8 pixels en couleur, soit 192 valeurs, est codé par 4 nombres. Pour un petit visage ou du texte, une partie de l’information est perdue dès l’encodage, et le décodeur la remplace par des détails plausibles.</li>
+<li><strong>Les relations entre objets.</strong> Le modèle hérite des limites de CLIP, qui <a href="controle.html#ce-que-clip-apporte">représente mal l’ordre des mots</a>&nbsp;: les couleurs ou les positions de deux objets peuvent être échangées.</li>
+<li><strong>La luminosité moyenne.</strong> Les images très sombres ou très claires sont difficiles à obtenir. À l’entraînement, le dernier état <span class="math inline">z_T</span> garde 7&nbsp;% de l’amplitude du signal, assez pour y lire la moyenne de l’image, car celle du bruit, sur 64×64 positions, est presque nulle. À la génération, on part d’un bruit pur, que le réseau interprète donc comme une image de luminosité moyenne. <a href="https://arxiv.org/abs/2305.08891">Lin et al.&nbsp;(2023)</a> corrigent le schedule pour que <span class="math inline">\bar\alpha_T=0</span>⁠.</li>
+<li><strong>La résolution.</strong> Au-delà de 512×512, la taille des images d’entraînement, <a href="https://arxiv.org/abs/2310.07702">des objets se répètent</a> et la composition se dégrade. C’est le point de départ de SDXL.</li>
+</ul>
+<details class="aparte"><summary>
+<span>Mon implémentation et Stable Diffusion 1.x, écart par écart</span>
+</summary><div class="corps">
+<p>Les blocs et leur ordre sont ceux de Stable Diffusion. Les tailles sont réduites pour MNIST.</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Pièce</th>
+<th style="text-align: left;">Mon repo</th>
+<th style="text-align: left;">Stable Diffusion 1.x</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Images</td>
+<td style="text-align: left;">MNIST, 1×32×32</td>
+<td style="text-align: left;">3×512×512</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Légendes</td>
+<td style="text-align: left;">fabriquées à partir de l’étiquette&nbsp;: «&nbsp;a handwritten three&nbsp;»</td>
+<td style="text-align: left;">celles du web</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Text encoder</td>
+<td style="text-align: left;">4 couches, largeur 256, 16 tokens, entraîné avec le U‑Net&nbsp;; <code>clip_dir</code> charge CLIP à la place</td>
+<td style="text-align: left;">CLIP ViT‑L, gelé, 77 tokens</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">U‑Net</td>
+<td style="text-align: left;">3 résolutions, 34,9 M</td>
+<td style="text-align: left;">4 résolutions, 860 M</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Noise schedule</td>
+<td style="text-align: left;"><span class="math inline">\beta</span> linéaire, de 0,0001 à 0,02</td>
+<td style="text-align: left;"><span class="math inline">\sqrt\beta</span> linéaire, <span class="math inline">\beta</span> de 0,00085 à 0,012</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="debruiter.html#ema">EMA</a> des poids</td>
+<td style="text-align: left;">0,999</td>
+<td style="text-align: left;">0,9999</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">CFG</td>
+<td style="text-align: left;"><span class="math inline">w=4</span></td>
+<td style="text-align: left;"><span class="math inline">w=7{,}5</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+</section>
+</section>
+<section id="sdxl" class="level2" data-n="14" data-grand="1">
+<h2 data-n="14" data-grand="1"><span class="num">14</span> SDXL</h2>
+<div class="sous-titre seul"><p class="phrase">un U-Net plus grand, conditionné par le cadrage</p></div>
+<figure class="fig wide" data-fig="sdxl-changements"><div class="cadre"></div>
+<figcaption>
+<ol type="1">
+<li>À chaque résolution du U‑Net, un ResNet block (en bleu) et les blocs transformer qui le suivent (en orange). 2. Les embeddings lus par la cross-attention. 3. Une image d’entraînement, la fenêtre que l’on y découpe, et les six nombres transmis au réseau.</li>
+</ol>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> En 1024×1024, le U‑Net de SD 1.5 consacrerait 54&nbsp;% de son calcul à sa plus haute résolution, qui ne contient que 3&nbsp;% de ses paramètres. Entraîné sur des images recadrées au hasard, il génère aussi des sujets coupés.</li>
+<li><strong>L’idée.</strong> Déplacer les transformers vers les basses résolutions et lire le prompt avec deux text encoders. Donner en condition au réseau la taille d’origine et le cadrage de chaque image d’entraînement&nbsp;: c’est le micro‑conditioning.</li>
+<li><strong>Ce qu’on y gagne.</strong> Des images de 1024×1024, et un sujet entier quand on demande un recadrage nul. Dans l’étude de l’article, SDXL et sa variante avec refiner, un second modèle qui retouche le latent, recueillent ensemble 85&nbsp;% des préférences, contre 15&nbsp;% pour SD 1.5 et SD 2.1. Une évaluation du U‑Net coûte huit fois plus de calcul.</li>
+</ul>
+</div>
+<p>SDXL garde la structure de la <a href="#modele-sd">définition 6.1</a>&nbsp;: un VAE, des text encoders gelés, un U‑Net qui prédit <span class="math inline">\varepsilon</span>⁠, le CFG.</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;"></th>
+<th style="text-align: left;">SD 1.5</th>
+<th style="text-align: left;">SDXL</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Image et latent</td>
+<td style="text-align: left;">512×512, latent 4×64×64</td>
+<td style="text-align: left;">1024×1024, latent 4×128×128</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">U‑Net, paramètres</td>
+<td style="text-align: left;">860 M</td>
+<td style="text-align: left;">2,57 Md</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Une évaluation, en multiplications‑additions</td>
+<td style="text-align: left;">402 milliards</td>
+<td style="text-align: left;">3&nbsp;381 milliards</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Canaux par résolution</td>
+<td style="text-align: left;">320, 640, 1280, 1280</td>
+<td style="text-align: left;">320, 640, 1280</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Blocs transformer après chaque ResNet block</td>
+<td style="text-align: left;">1, 1, 1, 0</td>
+<td style="text-align: left;">0, 2, 10</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Text encoders</td>
+<td style="text-align: left;">CLIP ViT‑L, 123 M</td>
+<td style="text-align: left;">CLIP ViT‑L et OpenCLIP ViT‑bigG, 817 M</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Contexte de la cross-attention</td>
+<td style="text-align: left;">77×768</td>
+<td style="text-align: left;">77×2048</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Vecteur ajouté au timestep</td>
+<td style="text-align: left;">aucun</td>
+<td style="text-align: left;">texte poolé et 6 nombres, 2816 valeurs</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Facteur d’échelle <span class="math inline">\kappa</span></td>
+<td style="text-align: left;">0,18215</td>
+<td style="text-align: left;">0,13025</td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="attention-basse-resolution" class="level3">
+<h3>L’attention se concentre à basse résolution</h3>
+<p>SDXL place ses blocs transformer là où la <a href="reseau.html#cout-attention">self-attention</a> coûte le moins, à basse résolution. Un seul bloc par ResNet block en 128×128 augmenterait le calcul du U‑Net de 30&nbsp;%, pour 0,7&nbsp;% de paramètres en plus.</p>
+<figure class="schema wide" data-schema="sdxl"><div class="cadre"></div>
+<figcaption>
+<p>Une barre orange est un bloc transformer&nbsp;: aucun en 128×128, deux à la suite en 64×64, dix en 32×32.</p>
+</figcaption>
+</figure>
+<p>La quatrième résolution, de 16×16, est supprimée. Le U‑Net passe de 16 à 70 blocs transformer, et 93&nbsp;% de ses paramètres sont en 32×32.</p>
+</section>
+<section id="deux-text-encoders" class="level3">
+<h3>Deux text encoders, et un vecteur global</h3>
+<p>La cross-attention reçoit un contexte de 77×2048. Le prompt est encodé par CLIP ViT‑L, comme dans SD 1.5, et par OpenCLIP ViT‑bigG, plus grand&nbsp;; on concatène les deux embeddings de chaque token, lus à l’avant-dernière couche, soit 768 + 1280 = 2048 valeurs.</p>
+<p>OpenCLIP fournit en plus un <strong>vecteur poolé</strong>&nbsp;: sa sortie au token de fin, de dimension 1280, entraînée à résumer la phrase entière. Comme ce vecteur ne dépend pas de la position, il suit le même chemin que le timestep.</p>
+</section>
+<section id="micro-conditioning" class="level3">
+<h3>Le micro-conditioning&nbsp;: décrire le cadrage de chaque image</h3>
+<p>SDXL indique au réseau comment chaque image d’entraînement a été préparée, par un vecteur <span class="math inline">m</span> de six nombres&nbsp;: la taille d’origine, le coin du recadrage et la taille visée. Les images d’un batch doivent avoir les mêmes dimensions, et les y ramener introduit deux défauts, que le modèle apprend à reproduire.</p>
+<ul>
+<li><strong>L’agrandissement.</strong> Agrandir une petite image la rend floue. L’écarter coûte des données&nbsp;: avec un côté minimal de 256 pixels, SDXL en aurait perdu 39&nbsp;%.</li>
+<li><strong>Le recadrage.</strong> Un carré découpé au hasard dans une image rectangulaire coupe des sujets, et le modèle génère à son tour des têtes hors cadre.</li>
+</ul>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 11&nbsp;: préparer une image</strong></p>
+<ol type="1">
+<li><span class="math inline">x</span>&nbsp;: une image de taille <span class="math inline">(h,l)</span></li>
+<li><span class="math inline">(h',l')</span>&nbsp;: la taille visée</li>
+<li>redimensionner <span class="math inline">x</span> à la plus petite taille qui couvre <span class="math inline">(h',l')</span></li>
+<li>tirer un coin <span class="math inline">(\text{haut},\text{gauche})</span> parmi les positions possibles</li>
+<li>découper dans <span class="math inline">x</span> la fenêtre <span class="math inline">(h',l')</span> à partir de ce coin</li>
+<li><strong>renvoyer</strong> <span class="math inline">x</span> et <span class="math inline">m=(h,\,l,\,\text{haut},\,\text{gauche},\,h',\,l')</span></li>
+</ol>
+</div>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/sdxl/micro_conditioning.py#L14-L21"><code>stable_diffusion/sdxl/micro_conditioning.py</code> <span>lignes 14 à 21</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>    <span class="kw">def</span> forward(<span class="va">self</span>, micro: torch.Tensor):</span>
+<span>        B, n <span class="op">=</span> micro.shape</span>
+<span>        <span class="cf">return</span> <span class="va">self</span>.emb(micro.flatten()).reshape(B, <span class="op">-</span><span class="dv">1</span>)     <span class="co"># (B, 6) -&gt; (B, 6*dim) : chacun encodé comme un pas de temps</span></span>
+<span></span>
+<span></span>
+<span><span class="kw">def</span> perfect_image(n: <span class="bu">int</span>, size: <span class="bu">int</span>, device: <span class="bu">str</span> <span class="op">=</span> <span class="st">"cpu"</span>):</span>
+<span>    <span class="co">"""Ce qu'on demande à la génération : une image née à la bonne taille, et jamais recadrée."""</span></span>
+<span>    <span class="cf">return</span> torch.tensor([[size, size, <span class="dv">0</span>, <span class="dv">0</span>, size, size]], device<span class="op">=</span>device).repeat(n, <span class="dv">1</span>)</span></code></pre></div></div>
+<p>La première fonction encode chaque nombre par des sinusoïdes de dimension 256, comme un timestep. La seconde donne les valeurs demandées à la génération&nbsp;: une grande image d’origine, jamais recadrée.</p>
+</div>
+</div>
+<p>Une condition suffit à isoler ces défauts, car elle change la distribution que le réseau apprend.</p>
+<div id="condition-ou-melange" class="proposition">
+<p><span class="enonce"><strong>Proposition 6.2 (mélange ou condition).</strong></span> Soit <span class="math inline">q(z_0,y,m)</span> la loi jointe du latent, du texte et de la préparation, et <span class="math inline">z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon</span>⁠, avec <span class="math inline">t\ge1</span> et <span class="math inline">\varepsilon\sim\mathcal N(0,I)</span> indépendant de <span class="math inline">(z_0,y,m)</span>⁠.</p>
+<ol type="i">
+<li>Un réseau optimal qui ne reçoit pas <span class="math inline">m</span> estime le score des versions bruitées du mélange</li>
+</ol>
+<p><span class="math display">q(z_0\mid y)=\int q(z_0\mid y,m)\,q(m\mid y)\,dm</span></p>
+<ol start="2" type="i">
+<li>Un réseau optimal qui reçoit <span class="math inline">m</span> estime celui des versions bruitées de <span class="math inline">q(z_0\mid y,m)</span>⁠.</li>
+</ol>
+</div>
+<details class="preuve" id="preuve-melange"><summary>
+<span>Démonstration de la proposition 6.2</span><span class="idee">L’optimum des moindres carrés est l’espérance de <span class="math inline">\varepsilon</span> sachant les entrées du réseau&nbsp;: ajouter une entrée change la loi dont on estime le score.</span>
+</summary><div class="corps">
+<p>Soit <span class="math inline">e</span> les entrées du réseau autres que <span class="math inline">z_t</span> et <span class="math inline">t</span>&nbsp;: <span class="math inline">e=y</span> dans le cas (i), <span class="math inline">e=(y,m)</span> dans le cas (ii). On note <span class="math inline">q_t(z\mid e)</span> la densité de <span class="math inline">z_t</span> sachant <span class="math inline">e</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \varepsilon^\star(z,t,e)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E[\varepsilon\mid z_t=z,\,e]</span></td>
+<td style="text-align: left;"><a href="debruiter.html#esperance-conditionnelle">proposition 1.11</a>, à <span class="math inline">e</span> fixé</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\sqrt{1-\bar\alpha_t}\;\nabla_z\log q_t(z\mid e)</span></td>
+<td style="text-align: left;"><a href="echantillonner.html#tweedie">formule de Tweedie</a>, à <span class="math inline">e</span> fixé</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La formule de Tweedie s’applique, car <span class="math inline">\varepsilon</span> est indépendant de <span class="math inline">(z_0,e)</span>&nbsp;: sachant <span class="math inline">e</span>⁠, <span class="math inline">z_t</span> est la version bruitée d’un latent de loi <span class="math inline">q(z_0\mid e)</span>⁠. Dans le cas (i), la formule des probabilités totales donne <span class="math inline">q(z_0\mid y)=\int q(z_0\mid y,m)\,q(m\mid y)\,dm</span>⁠.</p>
+</div></details>
+<p>Sans <span class="math inline">m</span>⁠, le modèle génère donc des images floues ou coupées à la fréquence où elles figurent dans les données. Avec <span class="math inline">m</span>⁠, ces défauts sont attribués à certaines valeurs de la condition, et l’on fixe à la génération celles que l’on veut. Une image dont la taille d’origine est égale à la taille visée n’est ni agrandie ni recadrée, et son coin est <span class="math inline">(0,0)</span>&nbsp;: ce sont ces valeurs que l’on demande.</p>
+<p>Sur ImageNet en 512×512, la <a href="debruiter.html#fid">FID</a> est de 43,8 quand on n’entraîne que sur les images assez grandes, de 39,8 avec toutes les images, et de 36,5 si l’on donne aussi leur taille d’origine en condition.</p>
+<figure class="schema wide" data-schema="sdxl-cond"><div class="cadre"></div>
+<figcaption>
+<p>En haut, le contexte lu par la cross-attention. En bas, le vecteur global&nbsp;: texte poolé et six nombres, ajoutés à l’embedding du timestep.</p>
+</figcaption>
+</figure>
+<p>Les six vecteurs de dimension 256 sont concaténés au vecteur poolé&nbsp;: 1280 + 6×256 = 2816 valeurs. Un MLP les projette en dimension 1280, celle de l’embedding du timestep.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/sdxl/sdxl.py#L36-L44"><code>stable_diffusion/sdxl/sdxl.py</code> <span>lignes 36 à 44</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> encode_text(<span class="va">self</span>, textes: <span class="bu">list</span>[<span class="bu">str</span>], micro: torch.Tensor <span class="op">|</span> <span class="va">None</span> <span class="op">=</span> <span class="va">None</span>):</span>
+<span>    seq_1, _ <span class="op">=</span> <span class="va">self</span>.text_encoder(<span class="va">self</span>.tokenizer(textes).to(<span class="va">self</span>.device))</span>
+<span>    seq_2, pooled <span class="op">=</span> <span class="va">self</span>.text_encoder_2(<span class="va">self</span>.tokenizer_2(textes).to(<span class="va">self</span>.device))</span>
+<span>    context <span class="op">=</span> torch.cat([seq_1, seq_2], dim<span class="op">=-</span><span class="dv">1</span>)             <span class="co"># (B, L, D1 + D2) : les deux lectures de chaque mot</span></span>
+<span></span>
+<span>    <span class="cf">if</span> micro <span class="kw">is</span> <span class="va">None</span>:</span>
+<span>        micro <span class="op">=</span> perfect_image(<span class="bu">len</span>(textes), <span class="va">self</span>.img_size, <span class="va">self</span>.device)</span>
+<span>    vector <span class="op">=</span> torch.cat([pooled, <span class="va">self</span>.micro_emb(micro)], dim<span class="op">=-</span><span class="dv">1</span>)     <span class="co"># (B, D2 + 6*micro_dim) : tout ce qui est global</span></span>
+<span>    <span class="cf">return</span> {<span class="st">"context"</span>: context, <span class="st">"vector"</span>: vector}</span></code></pre></div></div>
+<p>La taille visée sert à la dernière phase de l’entraînement, où les images sont groupées par format, du portrait au paysage, à environ 1024² pixels chacune.</p>
+<details class="aparte"><summary>
+<span>Le code qui dégrade volontairement MNIST</span>
+</summary><div class="corps">
+<p>MNIST n’a ni petites images ni recadrages. L’entraînement en fabrique donc&nbsp;: il réduit puis agrandit l’image, ou décale la fenêtre, et enregistre l’opération dans les six nombres.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/sdxl/micro_conditioning.py#L32-L49"><code>stable_diffusion/sdxl/micro_conditioning.py</code> <span>lignes 32 à 49</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># Taille d'origine : on réduit puis on agrandit, l'image perd ses détails</span></span>
+<span>original <span class="op">=</span> torch.tensor(sizes, device<span class="op">=</span>device)[torch.randint(<span class="bu">len</span>(sizes), (B,), device<span class="op">=</span>device)]</span>
+<span>x <span class="op">=</span> x0.clone()</span>
+<span><span class="cf">for</span> s <span class="kw">in</span> sizes:</span>
+<span>    small <span class="op">=</span> F.interpolate(x0, size<span class="op">=</span>(s, s), mode<span class="op">=</span><span class="st">"bilinear"</span>, antialias<span class="op">=</span><span class="va">True</span>, align_corners<span class="op">=</span><span class="va">False</span>)</span>
+<span>    blurred <span class="op">=</span> F.interpolate(small, size<span class="op">=</span>(S, S), mode<span class="op">=</span><span class="st">"bilinear"</span>, align_corners<span class="op">=</span><span class="va">False</span>)</span>
+<span>    x <span class="op">=</span> torch.where((original <span class="op">==</span> s).view(B, <span class="dv">1</span>, <span class="dv">1</span>, <span class="dv">1</span>), blurred, x)</span>
+<span></span>
+<span><span class="co"># Recadrage, une fois sur deux : la fenêtre S×S commence en (top, left), le chiffre sort du cadre</span></span>
+<span>crop <span class="op">=</span> torch.randint(<span class="dv">0</span>, max_crop <span class="op">+</span> <span class="dv">1</span>, (B, <span class="dv">2</span>), device<span class="op">=</span>device)</span>
+<span>crop <span class="op">=</span> crop <span class="op">*</span> (torch.rand(B, <span class="dv">1</span>, device<span class="op">=</span>device) <span class="op">&lt;</span> <span class="fl">0.5</span>)</span>
+<span>padded <span class="op">=</span> F.pad(x, (<span class="dv">0</span>, max_crop, <span class="dv">0</span>, max_crop), value<span class="op">=-</span><span class="fl">1.</span>)</span>
+<span>rows <span class="op">=</span> torch.arange(S, device<span class="op">=</span>device) <span class="op">+</span> crop[:, :<span class="dv">1</span>]     <span class="co"># (B, S)</span></span>
+<span>cols <span class="op">=</span> torch.arange(S, device<span class="op">=</span>device) <span class="op">+</span> crop[:, <span class="dv">1</span>:]     <span class="co"># (B, S)</span></span>
+<span>x <span class="op">=</span> padded[torch.arange(B, device<span class="op">=</span>device)[:, <span class="va">None</span>, <span class="va">None</span>], :, rows[:, :, <span class="va">None</span>], cols[:, <span class="va">None</span>, :]].permute(<span class="dv">0</span>, <span class="dv">3</span>, <span class="dv">1</span>, <span class="dv">2</span>)</span>
+<span></span>
+<span>target <span class="op">=</span> torch.full((B,), S, device<span class="op">=</span>device)</span>
+<span><span class="cf">return</span> x, torch.stack([original, original, crop[:, <span class="dv">0</span>], crop[:, <span class="dv">1</span>], target, target], dim<span class="op">=</span><span class="dv">1</span>)  <span class="co"># (B, 6)</span></span></code></pre></div></div>
+</div></details>
+<details class="aparte"><summary>
+<span>Le reste de SDXL&nbsp;: le refiner, le VAE, et ce que mesure la FID</span>
+</summary><div class="corps">
+<ul>
+<li><strong>Le refiner,</strong> facultatif, est un second modèle, entraîné sur les 200 niveaux de bruit les plus faibles. Il rebruite légèrement le latent obtenu et le débruite, par <a href="#img2img">img2img</a>. Dans l’étude de l’article, la variante avec refiner est préférée dans 48,4&nbsp;% des cas, SDXL seul dans 36,9&nbsp;%, SD 1.5 dans 7,9&nbsp;% et SD 2.1 dans 6,7&nbsp;%.</li>
+<li><strong>Le VAE est réentraîné</strong> avec la même architecture, des batches de 256 images au lieu de 9 et une EMA des poids. Le PSNR de reconstruction passe de 23,4 à 24,7 dB.</li>
+<li><strong>La FID ne suit pas les préférences.</strong> Sur COCO, SDXL a une FID moins bonne que SD 1.5 et SD 2.1, alors que les évaluateurs le préfèrent nettement. Les auteurs en concluent que la FID, qui compare des <a href="debruiter.html#fid">statistiques de features</a>, ne suffit pas à juger un modèle texte-image.</li>
+<li><strong>SD 2</strong>, entre les deux, garde l’architecture de SD 1.5 avec OpenCLIP ViT‑H comme text encoder. Sa version 768×768 prédit <a href="debruiter.html#cibles"><span class="math inline">v</span></a> au lieu de <span class="math inline">\varepsilon</span>⁠.</li>
+</ul>
+</div></details>
+</section>
+</section>
+<section id="a-retenir" class="level2 retenir">
+<h2>À retenir</h2>
+<ul>
+<li><strong>Trois réseaux</strong>&nbsp;: le text encoder rend un contexte 77×768, le U‑Net débruite un latent 4×64×64, le VAE relie ce latent à l’image 3×512×512. Le U‑Net, évalué à chaque pas, représente 97&nbsp;% du calcul.</li>
+<li><strong>Entraînement</strong>&nbsp;: encoder l’image, la mettre à l’échelle, la bruiter, prédire <span class="math inline">\varepsilon</span> par moindres carrés, avec la légende effacée une fois sur dix. Le VAE et le text encoder sont gelés.</li>
+<li><strong>Deux conditions, deux entrées</strong>&nbsp;: le timestep s’ajoute aux features des ResNet blocks, le texte est lu par la cross-attention des transformers.</li>
+<li><strong>SDXL</strong>&nbsp;: des transformers aux basses résolutions seulement, deux text encoders concaténés, et la taille d’origine et le cadrage donnés en condition.</li>
+<li><strong>Micro-conditioning</strong>&nbsp;: un défaut des données donné en condition n’est plus reproduit au hasard. On choisit à la génération la valeur sans défaut.</li>
+</ul>
+</section>
+<div class="suivant">
+<p>Stable Diffusion et SDXL génèrent une image en débruitant un latent avec un U‑Net. <a href="flots.html">La page suivante</a> présente ce que leurs successeurs ont changé&nbsp;: la manière de relier le bruit à l’image, et le réseau, devenu un transformer qui traite ensemble le texte et l’image.</p>
+</div>
+<section id="sources" class="level2">
+<h2>Sources</h2>
+<ul>
+<li><a href="https://arxiv.org/abs/2112.10752">Rombach et al., 2022</a>&nbsp;: latent diffusion. <a href="https://arxiv.org/abs/2307.01952">Podell et al., 2023</a>&nbsp;: SDXL. Les préférences, les FID sur ImageNet et le PSNR du VAE viennent des figures 1 et 12 et des tableaux 2 et 3.</li>
+<li>Le code officiel&nbsp;: <a href="https://github.com/CompVis/stable-diffusion/blob/main/configs/stable-diffusion/v1-inference.yaml">la configuration</a>, <a href="https://github.com/CompVis/stable-diffusion/blob/main/ldm/modules/diffusionmodules/openaimodel.py">le U‑Net</a>, <a href="https://github.com/CompVis/stable-diffusion/blob/main/ldm/modules/attention.py">les transformers</a>, et <a href="https://github.com/Stability-AI/generative-models/blob/main/configs/inference/sd_xl_base.yaml">la configuration de SDXL</a>. Les nombres de paramètres et de multiplications‑additions sont recalculés à partir de ces architectures.</li>
+<li><a href="https://jalammar.github.io/illustrated-stable-diffusion/">The Illustrated Stable Diffusion</a>, de Jay Alammar.</li>
+</ul>
+</section>
+    <nav class="voisines" aria-label="Questions voisines">
+      <a class="avant" href="controle.html" rel="prev"><span>Question 5</span><b>Comment conditionner la génération ?</b></a>
+      <a class="apres" href="flots.html" rel="next"><span>Question 7</span><b>Qu’est-⁠ce qui a changé depuis SDXL ?</b></a>
+      <a class="vers-carte" href="index.html#carte=stable-diffusion">Revoir ces idées sur la carte</a>
+    </nav>
+  </main>
+</div>
+<script type="module" src="assets/js/site.js" onerror="relancer(this.src)"></script>
+
+
+</body></html>

@@ -1,0 +1,171 @@
+/* Écrit par tools/hauteurs.mjs : la place de ce qui n'est pas encore affiché. */
+
+/* Un bloc loin de l'écran n'est ni mis en page ni peint, dans une section ou dans une démonstration ouverte. En attendant, il a la hauteur moyenne de sa sorte, puis la sienne dès qu'il a été affiché une fois (theme/page.js).
+   Il contient ses marges : le dernier élément d'une liste ou d'un énoncé perd la sienne, qui se confondait avec celle du bloc. */
+@supports (content-visibility:auto) and (overflow-anchor:auto){
+.js :where(#contenu section,.corps)>:is(p,ul,ol,div,figure,details:not([open])):not(.sous-titre){content-visibility:auto;overflow-clip-margin:12px}
+.js :where(#contenu section:not(.retenir),.corps)>:is(ul,ol)>li:last-child,.js :is(.definition,.proposition,.lemme)>:last-child,.js :is(.definition,.proposition,.lemme)>:last-child>li:last-child,.js :is(.definition,.proposition,.lemme)>:last-child>li:last-child>:last-child{margin-bottom:0}
+:where(#contenu section,.corps)>p{contain-intrinsic-height:auto 81px}
+:where(#contenu section,.corps)>ul{contain-intrinsic-height:auto 237px}
+:where(#contenu section,.corps)>ol{contain-intrinsic-height:auto 260px}
+:where(#contenu section,.corps)>div{contain-intrinsic-height:auto 215px}
+:where(#contenu section,.corps)>figure{contain-intrinsic-height:auto 476px}
+:where(#contenu section,.corps)>details{contain-intrinsic-height:auto 40px}
+:where(#contenu section,.corps)>.pourquoi{contain-intrinsic-height:auto 215px}
+:where(#contenu section,.corps)>.cle{contain-intrinsic-height:auto 60px}
+:where(#contenu section,.corps)>.calcul{contain-intrinsic-height:auto 162px}
+:where(#contenu section,.corps)>.cote{contain-intrinsic-height:auto 302px}
+:where(#contenu section,.corps)>.preuve{contain-intrinsic-height:auto 91px}
+@media (max-width:699px){
+:where(#contenu section,.corps)>p{contain-intrinsic-height:auto 142px}
+:where(#contenu section,.corps)>ul{contain-intrinsic-height:auto 463px}
+:where(#contenu section,.corps)>ol{contain-intrinsic-height:auto 445px}
+:where(#contenu section,.corps)>div{contain-intrinsic-height:auto 332px}
+:where(#contenu section,.corps)>figure{contain-intrinsic-height:auto 437px}
+:where(#contenu section,.corps)>details{contain-intrinsic-height:auto 53px}
+:where(#contenu section,.corps)>.pourquoi{contain-intrinsic-height:auto 539px}
+:where(#contenu section,.corps)>.cle{contain-intrinsic-height:auto 70px}
+:where(#contenu section,.corps)>.calcul{contain-intrinsic-height:auto 209px}
+:where(#contenu section,.corps)>.cote{contain-intrinsic-height:auto 672px}
+:where(#contenu section,.corps)>.preuve{contain-intrinsic-height:auto 130px}
+}
+}
+
+/* Une formule, ce sont cent éléments superposés : isolée, elle est peinte une fois, pas à chaque image du défilement. */
+.math{isolation:isolate}
+
+/* Une figure pas encore dessinée : sa hauteur, en part de la largeur de la colonne. */
+[data-fig=croisee] .cadre:empty{min-height:42.3cqw}
+[data-schema=conditionner] .cadre:empty{min-height:72.5cqw}
+[data-schema=inpaint] .cadre:empty{min-height:45.7cqw}
+[data-schema=spatialtr] .cadre:empty{min-height:40.2cqw}
+[data-fig=extrapoler] .cadre:empty{min-height:49.1cqw}
+[data-schema=cfg] .cadre:empty{min-height:40.5cqw}
+[data-fig=guidage] .cadre:empty{min-height:45.2cqw}
+[data-fig=greffe] .cadre:empty{min-height:46.4cqw}
+[data-schema=controlnet] .cadre:empty{min-height:66cqw}
+[data-fig=chaine] .cadre:empty{min-height:52cqw}
+[data-fig=transitions] .cadre:empty{min-height:38.3cqw}
+[data-fig=schedules] .cadre:empty{min-height:49.6cqw}
+[data-fig=retour] .cadre:empty{min-height:39.3cqw}
+[data-schema=ddpm-train] .cadre:empty{min-height:41.9cqw}
+[data-schema=ddpm-sample] .cadre:empty{min-height:40.6cqw}
+[data-fig=generation] .cadre:empty{min-height:50.4cqw}
+[data-fig=sauts] .cadre:empty{min-height:47.8cqw}
+[data-schema=ddim-famille] .cadre:empty{min-height:56.6cqw}
+[data-fig=lisse] .cadre:empty{min-height:30.4cqw}
+[data-fig=score] .cadre:empty{min-height:40.9cqw}
+[data-fig=vitesse] .cadre:empty{min-height:33.8cqw}
+[data-fig=euler-pas] .cadre:empty{min-height:24.8cqw}
+[data-fig=pas-sd3] .cadre:empty{min-height:45.6cqw}
+[data-fig=joint] .cadre:empty{min-height:46cqw}
+[data-schema=mmdit] .cadre:empty{min-height:52.3cqw}
+[data-schema=sd3] .cadre:empty{min-height:61.1cqw}
+[data-schema=flux] .cadre:empty{min-height:50.8cqw}
+[data-schema=fluxsingle] .cadre:empty{min-height:35cqw}
+[data-fig=espace-temps] .cadre:empty{min-height:37.2cqw}
+[data-schema=latte] .cadre:empty{min-height:38.8cqw}
+[data-schema=latte-variantes] .cadre:empty{min-height:64.3cqw}
+[data-schema=svd] .cadre:empty{min-height:57.3cqw}
+[data-fig=latent] .cadre:empty{min-height:36.4cqw}
+[data-schema=vae] .cadre:empty{min-height:46.3cqw}
+[data-schema=vqvae] .cadre:empty{min-height:40.4cqw}
+[data-fig=codebook] .cadre:empty{min-height:46cqw}
+[data-fig=distances] .cadre:empty{min-height:40.7cqw}
+[data-fig=textures] .cadre:empty{min-height:37.9cqw}
+[data-schema=lpips].zoom .cadre:empty{min-height:37.6cqw}
+[data-fig=logits] .cadre:empty{min-height:38.4cqw}
+[data-schema=ae-train] .cadre:empty{min-height:68.3cqw}
+[data-fig=patchgan-fenetre] .cadre:empty{min-height:59.2cqw}
+[data-fig=niveaux] .cadre:empty{min-height:49.2cqw}
+[data-schema=unet] .cadre:empty{min-height:59.9cqw}
+[data-schema=upblock].zoom .cadre:empty{min-height:31cqw}
+[data-schema=downblock].zoom .cadre:empty{min-height:31cqw}
+[data-schema=bottleneck].zoom .cadre:empty{min-height:21.5cqw}
+[data-fig=temps] .cadre:empty{min-height:42.8cqw}
+[data-schema=resblock].zoom .cadre:empty{min-height:39cqw}
+[data-schema=attnblock].zoom .cadre:empty{min-height:35cqw}
+[data-fig=patchs] .cadre:empty{min-height:41.5cqw}
+[data-schema=dit] .cadre:empty{min-height:45.2cqw}
+[data-schema=patchify].zoom .cadre:empty{min-height:22.3cqw}
+[data-schema=ditblock].zoom .cadre:empty{min-height:34.4cqw}
+[data-schema=ditfinal].zoom .cadre:empty{min-height:30.6cqw}
+[data-schema=dit-variantes] .cadre:empty{min-height:77.2cqw}
+[data-fig=gflops] .cadre:empty{min-height:53.6cqw}
+[data-fig=sd-trajet] .cadre:empty{min-height:40.3cqw}
+[data-schema=sd-train] .cadre:empty{min-height:39.7cqw}
+[data-schema=sd-vue] .cadre:empty{min-height:46cqw}
+[data-schema=sd-unet].zoom .cadre:empty{min-height:60.5cqw}
+[data-schema=sd-etage].zoom .cadre:empty{min-height:36.8cqw}
+[data-schema=geglu].zoom .cadre:empty{min-height:34.1cqw}
+[data-fig=sdxl-changements] .cadre:empty{min-height:39cqw}
+[data-schema=sdxl] .cadre:empty{min-height:36.4cqw}
+[data-schema=sdxl-cond] .cadre:empty{min-height:54.8cqw}
+@container contenu (max-width:600px){
+[data-fig=croisee] .cadre:empty{min-height:101.8cqw}
+[data-schema=conditionner] .cadre:empty{min-height:143.9cqw}
+[data-schema=inpaint] .cadre:empty{min-height:93.9cqw}
+[data-schema=spatialtr] .cadre:empty{min-height:89.3cqw}
+[data-fig=extrapoler] .cadre:empty{min-height:82.3cqw}
+[data-schema=cfg] .cadre:empty{min-height:88cqw}
+[data-fig=guidage] .cadre:empty{min-height:198.9cqw}
+[data-fig=greffe] .cadre:empty{min-height:130.2cqw}
+[data-schema=controlnet] .cadre:empty{min-height:131.5cqw}
+[data-fig=chaine] .cadre:empty{min-height:118.5cqw}
+[data-fig=transitions] .cadre:empty{min-height:153.9cqw}
+[data-fig=schedules] .cadre:empty{min-height:159.4cqw}
+[data-fig=retour] .cadre:empty{min-height:68.8cqw}
+[data-schema=ddpm-train] .cadre:empty{min-height:112.5cqw}
+[data-schema=ddpm-sample] .cadre:empty{min-height:80.4cqw}
+[data-fig=generation] .cadre:empty{min-height:228.7cqw}
+[data-fig=sauts] .cadre:empty{min-height:88.1cqw}
+[data-schema=ddim-famille] .cadre:empty{min-height:115.6cqw}
+[data-fig=lisse] .cadre:empty{min-height:145.7cqw}
+[data-fig=score] .cadre:empty{min-height:78.5cqw}
+[data-fig=vitesse] .cadre:empty{min-height:190.5cqw}
+[data-fig=euler-pas] .cadre:empty{min-height:99cqw}
+[data-fig=pas-sd3] .cadre:empty{min-height:147.3cqw}
+[data-fig=joint] .cadre:empty{min-height:148.8cqw}
+[data-schema=mmdit] .cadre:empty{min-height:114cqw}
+[data-schema=sd3] .cadre:empty{min-height:116.2cqw}
+[data-schema=flux] .cadre:empty{min-height:95.6cqw}
+[data-schema=fluxsingle] .cadre:empty{min-height:80.6cqw}
+[data-fig=espace-temps] .cadre:empty{min-height:141.4cqw}
+[data-schema=latte] .cadre:empty{min-height:83.8cqw}
+[data-schema=latte-variantes] .cadre:empty{min-height:102.5cqw}
+[data-schema=svd] .cadre:empty{min-height:104.9cqw}
+[data-fig=latent] .cadre:empty{min-height:119.8cqw}
+[data-schema=vae] .cadre:empty{min-height:103.4cqw}
+[data-schema=vqvae] .cadre:empty{min-height:89.5cqw}
+[data-fig=codebook] .cadre:empty{min-height:110.9cqw}
+[data-fig=distances] .cadre:empty{min-height:112.1cqw}
+[data-fig=textures] .cadre:empty{min-height:80.8cqw}
+[data-schema=lpips].zoom .cadre:empty{min-height:88.3cqw}
+[data-fig=logits] .cadre:empty{min-height:66.8cqw}
+[data-schema=ae-train] .cadre:empty{min-height:113.8cqw}
+[data-fig=patchgan-fenetre] .cadre:empty{min-height:266.1cqw}
+[data-fig=niveaux] .cadre:empty{min-height:93.3cqw}
+[data-schema=unet] .cadre:empty{min-height:137.7cqw}
+[data-schema=upblock].zoom .cadre:empty{min-height:78.5cqw}
+[data-schema=downblock].zoom .cadre:empty{min-height:79.3cqw}
+[data-schema=bottleneck].zoom .cadre:empty{min-height:57.6cqw}
+[data-fig=temps] .cadre:empty{min-height:110.3cqw}
+[data-schema=resblock].zoom .cadre:empty{min-height:88.1cqw}
+[data-schema=attnblock].zoom .cadre:empty{min-height:78.4cqw}
+[data-fig=patchs] .cadre:empty{min-height:73.3cqw}
+[data-schema=dit] .cadre:empty{min-height:89.1cqw}
+[data-schema=patchify].zoom .cadre:empty{min-height:68.7cqw}
+[data-schema=ditblock].zoom .cadre:empty{min-height:83.5cqw}
+[data-schema=ditfinal].zoom .cadre:empty{min-height:77cqw}
+[data-schema=dit-variantes] .cadre:empty{min-height:121.5cqw}
+[data-fig=gflops] .cadre:empty{min-height:170.9cqw}
+[data-fig=sd-trajet] .cadre:empty{min-height:123.4cqw}
+[data-schema=sd-train] .cadre:empty{min-height:103.2cqw}
+[data-schema=sd-vue] .cadre:empty{min-height:90.9cqw}
+[data-schema=sd-unet].zoom .cadre:empty{min-height:104.2cqw}
+[data-schema=sd-etage].zoom .cadre:empty{min-height:91.7cqw}
+[data-schema=geglu].zoom .cadre:empty{min-height:87cqw}
+[data-fig=sdxl-changements] .cadre:empty{min-height:240.1cqw}
+[data-schema=sdxl] .cadre:empty{min-height:66.7cqw}
+[data-schema=sdxl-cond] .cadre:empty{min-height:103.8cqw}
+}

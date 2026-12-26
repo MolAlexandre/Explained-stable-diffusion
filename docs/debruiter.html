@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="fr" data-ref="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DDPM&nbsp;: forward et reverse process · Diffusion</title>
+<meta name="description" content="DDPM apprend à inverser une chaîne de Markov qui bruite progressivement les données. On démontre que maximiser une borne inférieure de la log‑vraisemblance revient, à une pondération près, à prédire ce bruit par moindres carrés.">
+<meta property="og:description" content="DDPM apprend à inverser une chaîne de Markov qui bruite progressivement les données. On démontre que maximiser une borne inférieure de la log‑vraisemblance revient, à une pondération près, à prédire ce bruit par moindres carrés.">
+<meta property="og:title" content="DDPM&nbsp;: forward et reverse process">
+<meta property="og:site_name" content="Diffusion">
+<meta name="theme-color" content="#edf1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#111714" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="assets/img/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/polices.css">
+<link rel="stylesheet" href="assets/css/palette.css">
+<link rel="stylesheet" href="assets/css/site.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/averia-serif-libre-400.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/literata.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/alegreya-sans-400.woff2">
+<link rel="stylesheet" href="assets/css/hauteurs.css">
+<link rel="modulepreload" href="assets/js/theme/page.js">
+<link rel="modulepreload" href="assets/js/theme/place.js">
+<link rel="modulepreload" href="assets/js/theme/preuve.js">
+<link rel="modulepreload" href="assets/js/theme/maths.js">
+<link rel="modulepreload" href="assets/js/theme/ponctuation.js">
+<link rel="modulepreload" href="assets/js/figures/index.js">
+<link rel="modulepreload" href="assets/js/figures/graphe.js">
+<link rel="modulepreload" href="assets/js/figures/monde.js">
+<link rel="modulepreload" href="assets/js/figures/forward.js">
+
+<script type="module" src="assets/js/bruit.js"></script>
+<link rel="modulepreload" href="assets/js/blocs.js">
+<script>function relancer(u,n){n=n||0;try{if(n>5||Date.now()-(sessionStorage.getItem("relance")||0)<3e4)return}catch(e){return}setTimeout(function(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;sessionStorage.setItem("relance",Date.now());location.reload()}).catch(function(){relancer(u,n+1)})},500*Math.pow(2,n))}</script>
+<script>(function(d){d.classList.add("js");try{var t=localStorage.getItem("theme");if(t)d.dataset.theme=t}catch(e){}})(document.documentElement)</script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script defer="" src="assets/katex/katex.min.js" onerror="relancer(this.src)"></script>
+<script>formulesBrutes=setTimeout(function(){document.documentElement.classList.add("brut")},9000)</script>
+</head>
+<body class="chapitre">
+<a class="saut" href="#contenu">Aller au contenu</a>
+<header class="entete">
+  <div class="barre">
+    <a class="marque" href="index.html" title="Retour à la carte">Diffusion</a>
+    <button type="button" class="ouvre-pages" popovertarget="pages"><i class="num">1</i>DDPM</button>
+    <nav id="pages" popover="" aria-label="Les sept pages">
+      <a href="debruiter.html" aria-current="page"><i class="num">1</i>DDPM</a>
+      <a href="echantillonner.html"><i class="num">2</i>Échantillonner</a>
+      <a href="reseau.html"><i class="num">3</i>Réseau</a>
+      <a href="latent.html"><i class="num">4</i>Latent</a>
+      <a href="controle.html"><i class="num">5</i>Contrôle</a>
+      <a href="stable-diffusion.html"><i class="num">6</i>Stable Diffusion</a>
+      <a href="flots.html"><i class="num">7</i>Et depuis</a>
+    </nav>
+    <a class="depot" href="https://github.com/MolAlexandre/diffusion_models">Code</a>
+    <button type="button" class="theme" aria-label="Passer du clair au sombre"><svg viewbox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"></path></svg></button>
+  </div>
+</header>
+<noscript><p class="sans-js">Les schémas et les équations sont dessinés par JavaScript. Sans lui, tout le texte reste lisible et les équations s’affichent en LaTeX.</p></noscript>
+<div class="bandeau" aria-hidden="true"><canvas class="bruit" data-t="950" data-depuis="1000" data-duree="1200" data-bande="" data-grain="1"></canvas><p class="niveau"><i>x<sub>t</sub></i>, <i>t</i> = <span data-bruit-t="">950</span></p></div>
+<div class="plan">
+  <aside class="repere">
+    <nav aria-label="Dans cette page">
+<ul>
+<li><a href="#bruiter"><span class="num">1</span><span>Forward process</span></a>
+<ul>
+<li><a href="#processus"><span>Un processus de diffusion</span></a></li>
+<li><a href="#la-transition-gaussienne"><span>La transition gaussienne</span></a></li>
+<li><a href="#etape-1"><span>Étape 1&nbsp;: de <span class="math inline">x_0</span> à <span class="math inline">x_t</span> en une seule fois</span></a></li>
+<li><a href="#schedule"><span>Le noise schedule</span></a></li>
+<li><a href="#vers-le-debruitage"><span>Vers le débruitage</span></a></li>
+</ul></li>
+<li><a href="#apprendre"><span class="num">2</span><span>Reverse process</span></a>
+<ul>
+<li><a href="#plan"><span>Le plan de la démonstration</span></a></li>
+<li><a href="#transition-inverse"><span>Étape 2&nbsp;: la transition inverse</span></a></li>
+<li><a href="#elbo"><span>Étape 3&nbsp;: l’ELBO</span></a></li>
+<li><a href="#bon-pas"><span>Étape 4&nbsp;: le posterior <span class="math inline">q(x_{t-1}\mid x_t,x_0)</span></span></a></li>
+<li><a href="#mse"><span>Étape 5&nbsp;: de la divergence à la perte</span></a></li>
+<li><a href="#algorithmes"><span>Entraîner et échantillonner</span></a></li>
+<li><a href="#optimum"><span>Ce que le réseau apprend</span></a></li>
+</ul></li>
+<li><a href="#complements"><span>Compléments</span></a></li>
+<li><a href="#a-retenir"><span>À retenir</span></a></li>
+<li><a href="#sources"><span>Sources</span></a></li>
+</ul>
+    </nav>
+    <button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button>
+  </aside>
+  <main id="contenu">
+    <header class="tete">
+      <h1>DDPM : comment apprend-⁠on à débruiter ?</h1>
+      <p class="chapeau">DDPM apprend à inverser une chaîne de Markov qui bruite progressivement les données. On démontre que maximiser une borne inférieure de la log‑vraisemblance revient, à une pondération près, à prédire ce bruit par moindres carrés.</p>
+      <ul class="fiche">
+        <li><b>Mon code</b> <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/ddpm/noise_scheduler.py" title="ddpm/noise_scheduler.py">noise_scheduler.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/ddpm/diffusion.py" title="ddpm/diffusion.py">diffusion.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/ema.py" title="stable_diffusion/utils/ema.py">ema.py</a></li>
+        <li><b>Papiers</b> <a href="https://arxiv.org/abs/2006.11239">Ho et al., 2020</a></li>
+        <li class="etroit"><button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button></li>
+      </ul>
+      <nav class="idees" aria-label="Les idées de cette page">
+        <a href="#bruiter"><b class="num">1</b> Forward process</a>
+        <a href="#apprendre"><b class="num">2</b> Reverse process</a>
+      </nav>
+    </header>
+<section id="bruiter" class="level2" data-n="1" data-grand="1">
+<h2 data-n="1" data-grand="1"><span class="num">1</span> Forward process</h2>
+<div class="sous-titre seul"><p class="phrase">une chaîne de Markov qui bruite les données</p></div>
+<figure class="fig wide" data-fig="chaine"><div class="cadre"></div>
+<figcaption>
+<p>En haut, une image à cinq timesteps&nbsp;: le forward process la bruite, de <span class="math inline">x_0</span> à <span class="math inline">x_T</span>&nbsp;; le reverse process part d’un bruit et remonte la chaîne. En bas, la distribution de chaque état, schématisée en deux dimensions&nbsp;: un point est une image, le point jaune est celle du dessus.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> On veut générer de nouvelles images, c’est-à-dire échantillonner la distribution <span class="math inline">q(x_0)</span> des données. Or <span class="math inline">q(x_0)</span> est inconnue&nbsp;: on n’en possède que des échantillons, les images d’entraînement.</li>
+<li><strong>L’idée.</strong> Relier <span class="math inline">q(x_0)</span> à une gaussienne par une chaîne de Markov fixée, dont chaque transition ajoute un peu de bruit. Si ce bruit est assez faible, les transitions inverses sont elles aussi presque gaussiennes, et l’on peut les apprendre.</li>
+<li><strong>Ce qu’on y gagne.</strong> <span class="math inline">q(x_t\mid x_0)</span> a une forme fermée&nbsp;: un seul tirage donne <span class="math inline">x_t</span>⁠, pour tout <span class="math inline">t</span>⁠. Le bruit ajouté, qui est connu, sert de cible à une régression.</li>
+</ul>
+</div>
+<section id="processus" class="level3">
+<h3>Un processus de diffusion</h3>
+<p>Soit <span class="math inline">x_0\in\mathbb R^d</span> une image, tirée d’une distribution inconnue <span class="math inline">q(x_0)</span>⁠. Le forward process la bruite en <span class="math inline">T</span> transitions&nbsp;: chacune atténue légèrement l’état précédent et lui ajoute un peu de bruit gaussien. Pour <span class="math inline">T</span> assez grand, la loi de <span class="math inline">x_T</span> est très proche de <span class="math inline">\mathcal N(0,I)</span>⁠, quelle que soit l’image de départ. Le forward process est fixé, sans paramètre à apprendre&nbsp;; seul le reverse process, de <span class="math inline">x_T</span> vers <span class="math inline">x_0</span>⁠, est appris.</p>
+<p>Le terme de <em>diffusion</em> vient de la physique, où il désigne l’étalement progressif d’une substance, comme une goutte d’encre dans l’eau. En probabilités, un <strong>processus de diffusion</strong> est un processus aléatoire, markovien et à trajectoires continues. On retrouve ces trois propriétés dans DDPM&nbsp;:</p>
+<ul>
+<li><strong>Aléatoire.</strong> Chaque transition ajoute un nouveau bruit&nbsp;: une même image peut donc suivre une infinité de trajectoires.</li>
+<li><strong>Markovien.</strong> Sachant <span class="math inline">x_{t-1}</span>⁠, <span class="math inline">x_t</span> ne dépend pas des états antérieurs. Il suffit donc de définir les transitions <span class="math inline">q(x_t\mid x_{t-1})</span>⁠.</li>
+<li><strong>À trajectoires continues.</strong> DDPM en est une version discrète&nbsp;: <span class="math inline">T=1000</span> transitions, dont chacune modifie peu l’état. La page <a href="echantillonner.html#du-pas-a-lequation">Échantillonner</a> traite la limite en temps continu.</li>
+</ul>
+<p>La distribution des images est ainsi transformée en une gaussienne par une suite de transitions simples et fixées. Dans un <a href="latent.html#vae">VAE</a>, ce passage se fait en une seule fois, par un encodeur appris.</p>
+</section>
+<section id="la-transition-gaussienne" class="level3">
+<h3>La transition gaussienne</h3>
+<div id="processus-direct" class="definition">
+<p><span class="enonce"><strong>Définition 1.1 (forward process).</strong></span> Soit <span class="math inline">\beta_1,\dots,\beta_T\in\,]0,1[</span> des variances fixées à l’avance, et <span class="math inline">\alpha_t=1-\beta_t</span>⁠. Le forward process est la chaîne de Markov issue de <span class="math inline">x_0\sim q(x_0)</span>⁠, de transitions <span class="math inline">q(x_t\mid x_{t-1})=\mathcal N\big(x_t;\ \sqrt{\alpha_t}\,x_{t-1},\ \beta_tI\big)</span>⁠, c’est-à-dire</p>
+<p><span class="math display">x_t=\sqrt{\alpha_t}\,x_{t-1}+\sqrt{\beta_t}\;\varepsilon_t,</span><span class="math display">\varepsilon_t\sim\mathcal N(0,I)</span></p>
+<p>où les bruits <span class="math inline">\varepsilon_t</span> sont indépendants entre eux et de <span class="math inline">x_0</span>⁠.</p>
+</div>
+<p>Le premier terme atténue l’état précédent, le second ajoute un bruit de variance <span class="math inline">\beta_t</span>⁠. <strong>Pourquoi lier ces deux coefficients&nbsp;?</strong> Le bruit est indépendant d’un pixel à l’autre&nbsp;: on peut donc raisonner en une dimension. On compare trois réglages de la transition plus générale <span class="math inline">x_t=a\,x_{t-1}+b\,\varepsilon_t</span>⁠.</p>
+<figure class="fig wide" data-fig="transitions"><div class="cadre"></div>
+<figcaption>
+<p>Chaque ligne part des mêmes données et leur applique la même transition 1, 10, 50 puis 200 fois, de gauche à droite. La courbe est la distribution obtenue, le pointillé la gaussienne standard que l’on veut atteindre.</p>
+</figcaption>
+</figure>
+<p>Deux conditions apparaissent. <strong>L’atténuation doit compenser le bruit ajouté</strong>&nbsp;: sans elle, la variance diverge (première ligne). Avec <span class="math inline">a^2+b^2=1</span>⁠, soit <span class="math inline">\alpha_t+\beta_t=1</span>⁠, des données de variance 1 gardent cette variance à chaque timestep. <strong>Le bruit ajouté doit être faible</strong>&nbsp;: sinon les données disparaissent dès la première transition (deuxième ligne), et inverser cette transition revient presque à échantillonner <span class="math inline">q(x_0)</span> directement.</p>
+<details class="preuve" id="preuve-alpha-beta"><summary>
+<span>Démonstration&nbsp;: <span class="math inline">x_k=a\,x_{k-1}+b\,\varepsilon_k</span> tend vers <span class="math inline">\mathcal N(0,I)</span> si et seulement si <span class="math inline">a^2+b^2=1</span></span><span class="idee">On déroule la récurrence jusqu’à <span class="math inline">x_0</span>&nbsp;: la variance du bruit accumulé est une somme géométrique.</span>
+</summary><div class="corps">
+<p>On prend deux coefficients constants <span class="math inline">a,b&gt;0</span> sans lien entre eux, <span class="math inline">x_k=a\,x_{k-1}+b\,\varepsilon_k</span>⁠, et on déroule la chaîne jusqu’à <span class="math inline">x_0</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle x_k</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =a\,(a\,x_{k-2}+b\,\varepsilon_{k-1})+b\,\varepsilon_k</span></td>
+<td style="text-align: left;">on remplace <span class="math inline">x_{k-1}</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =a^kx_0+b\sum_{j=0}^{k-1}a^{j}\,\varepsilon_{k-j}</span></td>
+<td style="text-align: left;">on répète jusqu’à <span class="math inline">x_0</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">variance du bruit</td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =b^2\sum_{j=0}^{k-1}a^{2j}</span></td>
+<td style="text-align: left;">bruits indépendants&nbsp;: les variances s’ajoutent</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =b^2\,\frac{1-a^{2k}}{1-a^2}</span></td>
+<td style="text-align: left;">somme géométrique, si <span class="math inline">a\ne1</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Si <span class="math inline">a\ge1</span>⁠, cette variance diverge. Si <span class="math inline">a&lt;1</span>⁠, elle tend vers <span class="math inline">\frac{b^2}{1-a^2}</span> et <span class="math inline">a^kx_0</span> tend vers 0&nbsp;: la loi de <span class="math inline">x_k</span> converge vers <span class="math inline">\mathcal N\big(0,\tfrac{b^2}{1-a^2}I\big)</span>⁠, quelle que soit celle de <span class="math inline">x_0</span>⁠. La limite est <span class="math inline">\mathcal N(0,I)</span> si et seulement si <span class="math inline">b^2=1-a^2</span>⁠. Avec <span class="math inline">a^2=\alpha</span> et <span class="math inline">b^2=\beta</span>⁠, c’est <span class="math inline">\beta=1-\alpha</span>⁠.</p>
+</div></details>
+</section>
+<section id="etape-1" class="level3">
+<h3>Étape 1&nbsp;: de <span class="math inline">x_0</span> à <span class="math inline">x_t</span> en une seule fois</h3>
+<p>Une composition de transitions gaussiennes linéaires est encore une gaussienne. La loi de <span class="math inline">x_t</span> sachant <span class="math inline">x_0</span> se calcule donc explicitement, et l’on échantillonne <span class="math inline">x_t</span> sans passer par <span class="math inline">x_1,\dots,x_{t-1}</span>⁠. C’est la première étape de la <a href="#plan">démonstration</a>.</p>
+<div id="forme-fermee" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.2 (forme fermée).</strong></span> Soit <span class="math inline">\bar\alpha_t=\prod_{i=1}^{t}\alpha_i</span>⁠, avec <span class="math inline">\bar\alpha_0=1</span>⁠. Pour tout <span class="math inline">1\le t\le T</span>⁠, <span class="math inline">q(x_t\mid x_0)=\mathcal N\big(x_t;\ \sqrt{\bar\alpha_t}\,x_0,\ (1-\bar\alpha_t)I\big)</span>⁠, c’est-à-dire</p>
+<div class="cle">
+<p><span class="math display">x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\varepsilon,</span><span class="math display">\varepsilon\sim\mathcal N(0,I)</span></p>
+</div>
+</div>
+<details class="preuve" id="preuve-forme-fermee" open=""><summary>
+<span>Démonstration de la proposition 1.2</span><span class="idee">Par récurrence. À chaque transition, le bruit déjà accumulé et le bruit ajouté sont deux gaussiennes indépendantes&nbsp;: on les réunit en une seule.</span>
+</summary><div class="corps">
+<div class="lemme">
+<p><span class="enonce"><strong>Lemme (somme de gaussiennes).</strong></span> <em>La somme de deux gaussiennes indépendantes est une gaussienne, et leurs variances s’ajoutent.</em> Soit <span class="math inline">\varepsilon_1,\varepsilon_2\sim\mathcal N(0,I)</span> indépendants et <span class="math inline">\sigma_1,\sigma_2\ge0</span>⁠. Alors <span class="math inline">\sigma_1\varepsilon_1+\sigma_2\varepsilon_2</span> a la loi de <span class="math inline">\sqrt{\sigma_1^2+\sigma_2^2}\;\bar\varepsilon</span>⁠, avec <span class="math inline">\bar\varepsilon\sim\mathcal N(0,I)</span>⁠. En effet, les fonctions caractéristiques se multiplient&nbsp;: <span class="math inline">e^{-\frac12\sigma_1^2\lVert u\rVert^2}\,e^{-\frac12\sigma_2^2\lVert u\rVert^2}=e^{-\frac12(\sigma_1^2+\sigma_2^2)\lVert u\rVert^2}</span>⁠.</p>
+</div>
+<p><strong>Initialisation, <span class="math inline">t=1</span>⁠.</strong> C’est la définition de la première transition, car <span class="math inline">\bar\alpha_1=\alpha_1</span>⁠.</p>
+<p><strong>Passage de <span class="math inline">t-1</span> à <span class="math inline">t</span>⁠.</strong> On suppose <span class="math inline">x_{t-1}=\sqrt{\bar\alpha_{t-1}}\,x_0+\sqrt{1-\bar\alpha_{t-1}}\;\bar\varepsilon_{t-1}</span>⁠, avec <span class="math inline">\bar\varepsilon_{t-1}\sim\mathcal N(0,I)</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle x_t</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\sqrt{\alpha_t}\,x_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t</span></td>
+<td style="text-align: left;">définition 1.1</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\sqrt{\alpha_t}\big(\sqrt{\bar\alpha_{t-1}}\,x_0+\sqrt{1-\bar\alpha_{t-1}}\,\bar\varepsilon_{t-1}\big)+\sqrt{1-\alpha_t}\,\varepsilon_t</span></td>
+<td style="text-align: left;">hypothèse de récurrence</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\sqrt{\alpha_t\bar\alpha_{t-1}}\,x_0+\sqrt{\alpha_t(1-\bar\alpha_{t-1})}\,\bar\varepsilon_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t</span></td>
+<td style="text-align: left;">on développe</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\sqrt{\bar\alpha_t}\,x_0+\sqrt{\alpha_t(1-\bar\alpha_{t-1})}\,\bar\varepsilon_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t</span></td>
+<td style="text-align: left;"><span class="math inline">\alpha_t\bar\alpha_{t-1}=\bar\alpha_t</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Le bruit <span class="math inline">\bar\varepsilon_{t-1}</span> ne dépend que de <span class="math inline">\varepsilon_1,\dots,\varepsilon_{t-1}</span>&nbsp;: il est indépendant de <span class="math inline">\varepsilon_t</span> et de <span class="math inline">x_0</span>⁠. Le lemme réunit donc les deux derniers termes en un bruit de variance</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t</span></td>
+<td style="text-align: left;">on développe</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =1-\alpha_t\bar\alpha_{t-1}</span></td>
+<td style="text-align: left;">les <span class="math inline">\alpha_t</span> s’annulent</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =1-\bar\alpha_t</span></td>
+<td style="text-align: left;">définition de <span class="math inline">\bar\alpha_t</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>d’où <span class="math inline">x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\bar\varepsilon_t</span>⁠. En partant de <span class="math inline">x_s</span> avec <span class="math inline">s&lt;t</span> au lieu de <span class="math inline">x_0</span>⁠, le même calcul donne la même formule, où <span class="math inline">\bar\alpha_t</span> est remplacé par <span class="math inline">\bar\alpha_t/\bar\alpha_s</span>⁠.</p>
+</div></details>
+<p>Le coefficient <span class="math inline">\sqrt{\bar\alpha_t}</span> mesure ce qui reste de l’image, et <span class="math inline">\sqrt{1-\bar\alpha_t}</span> l’amplitude du bruit <span class="math inline">\varepsilon</span>⁠, accumulé depuis <span class="math inline">x_0</span> et non ajouté par la dernière transition. C’est la seule formule du forward process dont le code a besoin&nbsp;: <code>_extract</code> lit ces deux coefficients, précalculés, au timestep de chaque image du batch.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/ddpm/noise_scheduler.py#L26-L31"><code>ddpm/noise_scheduler.py</code> <span>lignes 26 à 31</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> q_sample(<span class="va">self</span>, x0: torch.Tensor, t: torch.Tensor, noise: torch.Tensor <span class="op">=</span> <span class="va">None</span>):</span>
+<span>    <span class="cf">if</span> noise <span class="kw">is</span> <span class="va">None</span>:</span>
+<span>        noise <span class="op">=</span> torch.randn_like(x0)</span>
+<span>    sqrt_alpha <span class="op">=</span> <span class="va">self</span>._extract(<span class="va">self</span>.sqrt_alpha_cumprod, t, x0.shape)</span>
+<span>    sqrt_1malpha <span class="op">=</span> <span class="va">self</span>._extract(<span class="va">self</span>.sqrt_one_minus_alpha_cumprod, t, x0.shape)</span>
+<span>    <span class="cf">return</span> sqrt_alpha <span class="op">*</span> x0 <span class="op">+</span> sqrt_1malpha <span class="op">*</span> noise</span></code></pre></div></div>
+</section>
+<section id="schedule" class="level3">
+<h3>Le noise schedule</h3>
+<p>Il reste à choisir les <span class="math inline">\beta_t</span>&nbsp;: c’est le <strong>noise schedule</strong>. DDPM les fait croître linéairement, de <span class="math inline">10^{-4}</span> à <span class="math inline">0{,}02</span> en 1000 timesteps. Les premières transitions ajoutent donc très peu de bruit, les dernières davantage. Le reverse process fait ainsi de grandes transitions près du bruit, et de petites près de l’image, où se forment les détails.</p>
+<p>L’effet d’un schedule se lit sur le rapport signal sur bruit, <span class="math inline">\mathrm{SNR}(t)=\bar\alpha_t/(1-\bar\alpha_t)</span>⁠. Avec celui de DDPM, il vaut 1 vers <span class="math inline">t=260</span>&nbsp;: pour des données de variance 1, l’image et le bruit ont alors la même puissance. À la fin, <span class="math inline">\bar\alpha_T\approx4\cdot10^{-5}</span>&nbsp;: <span class="math inline">x_T</span> est presque un bruit pur, et la génération peut commencer par un tirage dans <span class="math inline">\mathcal N(0,I)</span>⁠.</p>
+<figure class="fig wide" data-fig="schedules"><div class="cadre"></div>
+<figcaption>
+<p>La part de signal <span class="math inline">\bar\alpha_t</span> et le SNR pour quatre schedules. Le linéaire atteint presque le bruit pur bien avant <span class="math inline">T</span>&nbsp;; le cosinus de <a href="https://arxiv.org/abs/2102.09672">Nichol et Dhariwal (2021)</a> répartit mieux la perte de signal. Celui de Stable Diffusion s’arrête avant le bruit pur.</p>
+</figcaption>
+</figure>
+</section>
+<section id="vers-le-debruitage" class="level3">
+<h3>Vers le débruitage</h3>
+<p>Pour générer une image, il faut parcourir la chaîne en sens inverse&nbsp;: tirer <span class="math inline">x_T\sim\mathcal N(0,I)</span>⁠, puis <span class="math inline">x_{t-1}</span> sachant <span class="math inline">x_t</span>⁠, de <span class="math inline">t=T</span> à <span class="math inline">t=1</span>⁠. La transition inverse <span class="math inline">q(x_{t-1}\mid x_t)</span> n’est pas calculable&nbsp;: le reverse process l’approche par un modèle <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span>⁠, entraîné sur des images bruitées par le forward process.</p>
+</section>
+</section>
+<section id="apprendre" class="level2" data-n="2" data-grand="1">
+<h2 data-n="2" data-grand="1"><span class="num">2</span> Reverse process</h2>
+<div class="sous-titre seul"><p class="phrase">la chaîne inverse, apprise par régression</p></div>
+<figure class="fig wide" data-fig="retour"><div class="cadre"></div>
+<figcaption>
+<p>Une transition du reverse process, aux coefficients près. Le réseau prédit le bruit contenu dans <span class="math inline">x_t</span>&nbsp;; on en retire une partie, on ajoute un peu de bruit, et l’on obtient <span class="math inline">x_{t-1}</span>. Une transition change très peu l’image&nbsp;: DDPM en enchaîne mille, montrées ici en accéléré. À la dernière, de <span class="math inline">x_1</span> à <span class="math inline">x_0</span>, on n’ajoute pas de bruit.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> La transition inverse <span class="math inline">q(x_{t-1}\mid x_t)</span> dépend de <span class="math inline">q(x_0)</span>⁠, la distribution inconnue des données&nbsp;: on ne peut pas la calculer.</li>
+<li><strong>L’idée.</strong> L’approcher par une gaussienne <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span> dont la moyenne est calculée par un réseau, entraîné à maximiser une borne inférieure de la log-vraisemblance, l’ELBO. La cible est la transition inverse conditionnée à <span class="math inline">x_0</span>⁠, qui a une forme fermée.</li>
+<li><strong>Ce qu’on y gagne.</strong> Maximiser l’ELBO revient, à une pondération près, à prédire par moindres carrés le bruit <span class="math inline">\varepsilon</span> contenu dans <span class="math inline">x_t</span>⁠. Générer une image demande cependant <span class="math inline">T=1000</span> évaluations successives du réseau.</li>
+</ul>
+</div>
+<section id="plan" class="level3">
+<h3>Le plan de la démonstration</h3>
+<p>On cherche un modèle <span class="math inline">p_\theta(x_0)</span>⁠, de paramètres <span class="math inline">\theta</span>⁠, proche de <span class="math inline">q(x_0)</span> et facile à échantillonner à partir de <span class="math inline">x_T\sim\mathcal N(0,I)</span>⁠. On voudrait l’entraîner par maximum de vraisemblance, c’est-à-dire maximiser <span class="math inline">\log p_\theta(x_0)</span> sur les images. La perte de DDPM s’obtient à partir de ce critère en cinq étapes, dont la première est déjà démontrée.</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Étape</th>
+<th style="text-align: left;">Résultat</th>
+<th style="text-align: left;">Usage</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">1. <a href="#etape-1">Forme fermée</a></td>
+<td style="text-align: left;"><span class="math inline">q(x_t\mid x_0)</span> est une gaussienne connue</td>
+<td style="text-align: left;">produire <span class="math inline">x_t</span> en un tirage, et calculer le posterior de l’étape 4</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">2. <a href="#transition-inverse">Transition inverse</a></td>
+<td style="text-align: left;"><span class="math inline">q(x_{t-1}\mid x_t)</span> est presque gaussienne si <span class="math inline">\beta_t</span> est petit</td>
+<td style="text-align: left;">prendre <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span> gaussienne, et n’en apprendre que la moyenne</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">3. <a href="#elbo">ELBO</a></td>
+<td style="text-align: left;"><span class="math inline">-\log p_\theta(x_0)</span> est majorée par une somme de divergences, une par timestep, et un terme de reconstruction</td>
+<td style="text-align: left;">remplacer une vraisemblance incalculable par un critère calculable</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">4. <a href="#bon-pas">Posterior</a></td>
+<td style="text-align: left;"><span class="math inline">q(x_{t-1}\mid x_t,x_0)</span> est une gaussienne connue</td>
+<td style="text-align: left;">connaître la cible de chaque divergence</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">5. <a href="#mse">Perte</a></td>
+<td style="text-align: left;">chaque divergence est, à un facteur près, une erreur quadratique sur le bruit</td>
+<td style="text-align: left;">obtenir la perte que l’on programme</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><button type="button" class="lien" hidden="" data-dit="Dérouler toute la démonstration, étapes 1 à 5" data-preuves="preuve-forme-fermee preuve-gaussien preuve-borne preuve-decomposition preuve-posterieur preuve-kl-gaussiennes preuve-mse"></button></p>
+</section>
+<section id="transition-inverse" class="level3">
+<h3>Étape 2&nbsp;: la transition inverse</h3>
+<p>La formule de Bayes donne la transition inverse&nbsp;:</p>
+<p><span class="math display">q(x_{t-1}\mid x_t)=\frac{q(x_t\mid x_{t-1})\;q(x_{t-1})}{q(x_t)},</span><span class="math display"> q(x_t)=\int q(x_t\mid x_0)\,q(x_0)\,dx_0</span></p>
+<p>Les marginales <span class="math inline">q(x_{t-1})</span> et <span class="math inline">q(x_t)</span> demandent d’intégrer sur toute la distribution <span class="math inline">q(x_0)</span>⁠, qui est inconnue&nbsp;: la transition inverse n’est donc pas calculable. Le théorème suivant donne cependant sa forme quand <span class="math inline">\beta_t</span> est petit.</p>
+<div id="theoreme-inverse" class="proposition">
+<p><span class="enonce"><strong>Théorème 1.3 (transition inverse).</strong></span> Soit <span class="math inline">x_0,\dots,x_T</span> la chaîne de Markov de la <a href="#processus-direct">définition 1.1</a>, et <span class="math inline">q_t</span> la densité de <span class="math inline">x_t</span>⁠.</p>
+<ol type="i">
+<li><p>La suite renversée <span class="math inline">x_T,\dots,x_0</span> est une chaîne de Markov, de transitions <span class="math inline">q(x_{t-1}\mid x_t)</span>⁠.</p></li>
+<li><p>Soit <span class="math inline">t\ge1</span>⁠. On suppose <span class="math inline">\log q_{t-1}</span> de classe <span class="math inline">\mathcal C^2</span>⁠, à dérivées secondes bornées. Alors, pour tout <span class="math inline">x_t\in\mathbb R^d</span>⁠, lorsque <span class="math inline">\beta_t\to0</span> à <span class="math inline">q_{t-1}</span> fixée,</p></li>
+</ol>
+<div class="cle">
+<p><span class="math display">\big\lVert\,q(x_{t-1}\mid x_t)-\mathcal N(x_{t-1};\,m_t,\,\beta_tI)\,\big\rVert_{VT}=O(\beta_t),</span><span class="math display"> m_t=\mathbb E[x_{t-1}\mid x_t]</span></p>
+</div>
+<p>où <span class="math inline">\lVert\cdot\rVert_{VT}</span> est la distance en variation totale.</p>
+</div>
+<p>Pour <span class="math inline">\beta_t</span> petit, la transition inverse est donc presque gaussienne, de variance <span class="math inline">\beta_t</span>⁠. L’hypothèse de (ii) est vérifiée pour tout <span class="math inline">t\ge2</span> si les données sont bornées, comme des pixels dans <span class="math inline">[-1,1]</span>⁠. Ce résultat remonte à Feller (1949), et <a href="https://arxiv.org/abs/1503.03585">Sohl‑Dickstein et al.&nbsp;(2015)</a> en ont fait le principe des modèles de diffusion. Il justifie le choix d’un grand nombre de petites transitions, car l’inverse d’une grande transition peut avoir plusieurs modes.</p>
+<details class="preuve" id="preuve-gaussien"><summary>
+<span>Démonstration du théorème 1.3</span><span class="idee">Quand <span class="math inline">\beta_t</span> est petit, <span class="math inline">x_{t-1}</span> reste proche de <span class="math inline">x_t</span>⁠, et <span class="math inline">\log q(x_{t-1})</span> y est presque linéaire. Un terme linéaire ajouté au logarithme d’une gaussienne déplace sa moyenne sans changer sa variance.</span>
+</summary><div class="corps">
+<p><strong>1. Le point (i).</strong> On applique la formule de Bayes à chaque transition.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle q(x_{0:T})</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =q(x_0)\displaystyle\prod_{t=1}^{T}q(x_t\mid x_{t-1})</span></td>
+<td style="text-align: left;">chaîne de Markov</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =q(x_0)\displaystyle\prod_{t=1}^{T}\frac{q(x_{t-1}\mid x_t)\,q(x_t)}{q(x_{t-1})}</span></td>
+<td style="text-align: left;">formule de Bayes</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =q(x_T)\displaystyle\prod_{t=1}^{T}q(x_{t-1}\mid x_t)</span></td>
+<td style="text-align: left;">produit télescopique</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>C’est la factorisation d’une chaîne de Markov parcourue de <span class="math inline">T</span> à 0.</p>
+<p><strong>2. Centrer et réduire.</strong> On passe au point (ii). Posons <span class="math inline">c=x_t/\sqrt{\alpha_t}</span>⁠, <span class="math inline">v=\beta_t/\alpha_t</span> et <span class="math inline">x_{t-1}=c+\sqrt v\,z</span>⁠. Alors <span class="math inline">\lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2=\beta_t\lVert z\rVert^2</span>⁠, et la formule de Bayes donne, avec <span class="math inline">C</span> indépendant de <span class="math inline">z</span>⁠,</p>
+<p><span class="math display">\log q(z\mid x_t)=-\tfrac12\lVert z\rVert^2+\log q_{t-1}(c+\sqrt v\,z)+C</span></p>
+<p><strong>3. Linéariser le second terme.</strong> Soit <span class="math inline">L</span> une borne de la hessienne de <span class="math inline">\log q_{t-1}</span>⁠, et <span class="math inline">g=\nabla\log q_{t-1}(c)</span>⁠. Par la formule de Taylor,</p>
+<p><span class="math display">\log q_{t-1}(c+\sqrt v\,z)=\log q_{t-1}(c)+\sqrt v\,g^\top z+R(z),</span><span class="math display">\lvert R(z)\rvert\le\tfrac{Lv}2\lVert z\rVert^2</span></p>
+<p><strong>4. Identifier la gaussienne.</strong> Comme <span class="math inline">-\frac12\lVert z\rVert^2+\sqrt v\,g^\top z=-\frac12\lVert z-\sqrt v\,g\rVert^2+C</span>⁠, la densité de <span class="math inline">z</span> sachant <span class="math inline">x_t</span> est proportionnelle à <span class="math inline">e^{R}\gamma</span>⁠, où <span class="math inline">\gamma</span> est la densité de <span class="math inline">\mathcal N(\sqrt v\,g,\,I)</span>⁠. Si <span class="math inline">R</span> était nul, la transition inverse serait exactement <span class="math inline">\mathcal N(c+vg,\ vI)</span>⁠.</p>
+<p><strong>5. L’erreur.</strong> Elle a trois sources, chacune en <span class="math inline">O(\beta_t)</span>⁠.</p>
+<ul>
+<li><em>Le reste.</em> Il coûte au plus <span class="math inline">\mathbb E_\gamma\lvert e^{R}-1\rvert\,/\,\mathbb E_\gamma[e^{R}]</span>⁠. Or <span class="math inline">\lvert e^R-1\rvert\le\lvert R\rvert\,e^{\lvert R\rvert}</span>⁠, dont l’espérance sous <span class="math inline">\gamma</span> est finie pour <span class="math inline">Lv&lt;1</span>⁠, et en <span class="math inline">O(v)</span>⁠.</li>
+<li><em>La moyenne.</em> Une intégration par parties sur <span class="math inline">z</span> donne <span class="math inline">m_t=c+v\,\mathbb E\big[\nabla\log q_{t-1}(x_{t-1})\mid x_t\big]</span>⁠. Donc <span class="math inline">\lVert m_t-(c+vg)\rVert\le vL\,\mathbb E\big[\lVert x_{t-1}-c\rVert\mid x_t\big]=O(\beta_t^{3/2})</span>⁠, soit <span class="math inline">O(\beta_t)</span> rapporté à l’écart-type.</li>
+<li><em>La variance.</em> <span class="math inline">v=\beta_t+O(\beta_t^2)</span>&nbsp;: l’erreur relative est un <span class="math inline">O(\beta_t)</span>⁠.</li>
+</ul>
+<p><strong>Remarque.</strong> L’approximation demande que <span class="math inline">\beta_t</span> soit petit devant <span class="math inline">1-\bar\alpha_{t-1}</span>⁠. Avec le schedule de DDPM, le rapport vaut 1,2 à <span class="math inline">t=2</span>⁠, 0,09 à <span class="math inline">t=20</span> et 0,02 à <span class="math inline">t=100</span>⁠. En dérivant <span class="math inline">q_t(x_t)=\int q(x_t\mid x_{t-1})\,q_{t-1}(x_{t-1})\,dx_{t-1}</span>⁠, on obtient aussi <span class="math inline">m_t=\frac1{\sqrt{\alpha_t}}\big(x_t+\beta_t\nabla\log q_t(x_t)\big)</span>&nbsp;: la moyenne est donnée par le <a href="echantillonner.html#score">score</a> de <span class="math inline">q_t</span>⁠. En temps continu, ce résultat devient la <a href="echantillonner.html#prop-retours">reverse SDE</a>.</p>
+</div></details>
+<p>On approche donc la loi inconnue <span class="math inline">q(x_{t-1}\mid x_t)</span> par une gaussienne <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span>⁠, dont un réseau calcule la moyenne. Le modèle est ainsi une chaîne de Markov de même forme que la chaîne inverse.</p>
+<div id="modele-inverse" class="definition">
+<p><span class="enonce"><strong>Définition 1.4 (reverse process).</strong></span> En notant <span class="math inline">x_{0:T}=(x_0,\dots,x_T)</span>⁠, le modèle est la chaîne de Markov</p>
+<p><span class="math display">p_\theta(x_{0:T})=p(x_T)\prod_{t=1}^{T}p_\theta(x_{t-1}\mid x_t),</span><span class="math display"> p(x_T)=\mathcal N(0,I)</span></p>
+<p><span class="math display">p_\theta(x_{t-1}\mid x_t)=\mathcal N\big(x_{t-1};\ \mu_\theta(x_t,t),\ \sigma_t^2I\big)</span></p>
+<p>où la moyenne <span class="math inline">\mu_\theta</span> est calculée par un réseau de neurones de paramètres <span class="math inline">\theta</span>⁠, et où les variances <span class="math inline">\sigma_t^2</span> sont fixées à l’avance.</p>
+</div>
+<p>Fixer la variance évite de prédire une matrice de covariance de taille <span class="math inline">d\times d</span>&nbsp;; sa valeur sera choisie à l’étape 4. Chaque transition est gaussienne, mais <span class="math inline">p_\theta(x_0)</span> ne l’est pas&nbsp;: <span class="math inline">\mu_\theta</span> n’est pas linéaire en <span class="math inline">x_t</span>⁠, et la composition de mille transitions peut représenter une distribution complexe.</p>
+</section>
+<section id="elbo" class="level3">
+<h3>Étape 3&nbsp;: l’ELBO</h3>
+<p>La vraisemblance <span class="math inline">p_\theta(x_0)=\int p_\theta(x_{0:T})\,dx_{1:T}</span> est une intégrale sur toutes les trajectoires, que l’on ne sait pas calculer. On maximise à la place une borne inférieure, l’<strong>ELBO</strong> (<em>evidence lower bound</em>). La construction est celle d’un <a href="latent.html#vae">VAE</a>, à deux différences près&nbsp;: les variables latentes sont <span class="math inline">x_1,\dots,x_T</span>⁠, et l’encodeur, qui est ici le forward process, est fixé.</p>
+<p>On mesure l’écart entre deux lois par la divergence de Kullback‑Leibler, <span class="math inline">D_{KL}(q\,\Vert\,p)=\mathbb E_q\big[\log\frac{q}{p}\big]</span>⁠. Elle est positive, et nulle seulement si <span class="math inline">q=p</span>⁠.</p>
+<div id="prop-elbo" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.5 (ELBO).</strong></span> On note <span class="math inline">\mathbb E_q</span> l’espérance sous <span class="math inline">q(x_{1:T}\mid x_0)</span>⁠. Pour tout <span class="math inline">x_0</span> et tout <span class="math inline">\theta</span>⁠,</p>
+<p><span class="math display">\log p_\theta(x_0)\ \ge\ \mathrm{ELBO}(x_0)=\mathbb E_q\!\left[\log\frac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]</span></p>
+<p>et l’écart entre les deux membres est <span class="math inline">D_{KL}\big(q(x_{1:T}\mid x_0)\,\Vert\,p_\theta(x_{1:T}\mid x_0)\big)</span>⁠.</p>
+</div>
+<details class="preuve" id="preuve-borne" open=""><summary>
+<span>Démonstration de la proposition 1.5</span><span class="idee">On multiplie et divise par <span class="math inline">q</span> pour faire apparaître une espérance sous le forward process, puis on échange logarithme et espérance (inégalité de Jensen).</span>
+</summary><div class="corps">
+<p><strong>La borne.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \log p_\theta(x_0)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\displaystyle\int p_\theta(x_{0:T})\,dx_{1:T}</span></td>
+<td style="text-align: left;">on intègre les variables latentes</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\displaystyle\int q(x_{1:T}\mid x_0)\,\frac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\,dx_{1:T}</span></td>
+<td style="text-align: left;">on multiplie par <span class="math inline">q/q=1</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\ \mathbb E_q\!\left[\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]</span></td>
+<td style="text-align: left;">définition de l’espérance</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle \ge\ \mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]=\mathrm{ELBO}(x_0)</span></td>
+<td style="text-align: left;">Jensen&nbsp;: le logarithme est concave</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>L’écart.</strong> Comme <span class="math inline">\log p_\theta(x_0)</span> ne dépend pas de <span class="math inline">x_{1:T}</span>⁠, son espérance sous <span class="math inline">q</span> est lui-même.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \log p_\theta(x_0)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{p_\theta(x_{1:T}\mid x_0)}\right]</span></td>
+<td style="text-align: left;">loi conditionnelle</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]+\mathbb E_q\!\left[\log\dfrac{q(x_{1:T}\mid x_0)}{p_\theta(x_{1:T}\mid x_0)}\right]</span></td>
+<td style="text-align: left;">on multiplie et divise par <span class="math inline">q</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathrm{ELBO}(x_0)+D_{KL}\big(q(x_{1:T}\mid x_0)\,\Vert\,p_\theta(x_{1:T}\mid x_0)\big)</span></td>
+<td style="text-align: left;">définitions</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>On maximise donc un minorant de la log-vraisemblance. Celle-ci peut toutefois baisser lors d’une mise à jour, si l’écart diminue plus que la borne n’augmente.</p>
+<p><strong>Décomposer l’ELBO.</strong> On veut écrire <span class="math inline">-\mathrm{ELBO}</span> comme une somme de divergences, une par timestep, plus un terme de reconstruction. Or les transitions du modèle donnent <span class="math inline">x_{t-1}</span> sachant <span class="math inline">x_t</span>⁠, et celles du forward process <span class="math inline">x_t</span> sachant <span class="math inline">x_{t-1}</span>⁠. On inverse donc les transitions du forward process par la formule de Bayes, en conditionnant par <span class="math inline">x_0</span> pour que toutes les lois soient calculables. Ce conditionnement est permis par la propriété de Markov&nbsp;: <span class="math inline">q(x_t\mid x_{t-1})=q(x_t\mid x_{t-1},x_0)</span>⁠.</p>
+<div id="decomposition" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.6 (décomposition).</strong></span> Pour tout <span class="math inline">x_0</span>⁠, <span class="math inline">\displaystyle-\mathrm{ELBO}(x_0)=L_T+\sum_{t=2}^{T}L_{t-1}+L_0</span>⁠, où <span class="math inline">L_T</span>⁠, <span class="math inline">L_{t-1}</span> et <span class="math inline">L_0</span> sont définis dans le tableau.</p>
+</div>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Terme</th>
+<th style="text-align: left;">Expression</th>
+<th style="text-align: left;">Rôle</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">L_T</span></td>
+<td style="text-align: left;"><span class="math inline">D_{KL}\big(q(x_T\mid x_0)\,\Vert\,p(x_T)\big)</span></td>
+<td style="text-align: left;">écart entre la fin de la chaîne et <span class="math inline">\mathcal N(0,I)</span>⁠. Sans paramètre, et négligeable puisque <span class="math inline">\bar\alpha_T\approx0</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">L_{t-1}</span></td>
+<td style="text-align: left;"><span class="math inline">\mathbb E_q\,D_{KL}\big(q(x_{t-1}\mid x_t,x_0)\,\Vert\,p_\theta(x_{t-1}\mid x_t)\big)</span></td>
+<td style="text-align: left;">écart entre la transition du modèle et la transition inverse conditionnée à <span class="math inline">x_0</span>&nbsp;: <strong>c’est le terme que l’on minimise</strong></td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">L_0</span></td>
+<td style="text-align: left;"><span class="math inline">-\,\mathbb E_q\log p_\theta(x_0\mid x_1)</span></td>
+<td style="text-align: left;">reconstruction de l’image à la dernière transition</td>
+</tr>
+</tbody>
+</table>
+</div>
+<details class="preuve" id="preuve-decomposition"><summary>
+<span>Démonstration de la proposition 1.6</span><span class="idee">On inverse les transitions de <span class="math inline">q</span> par la formule de Bayes, en conditionnant par <span class="math inline">x_0</span>⁠. Les lois <span class="math inline">q(x_t\mid x_0)</span> forment alors une somme télescopique.</span>
+</summary><div class="corps">
+<p><strong>1. Remplacer par les définitions 1.1 et 1.4</strong>, <span class="math inline">q(x_{1:T}\mid x_0)=\prod_t q(x_t\mid x_{t-1})</span> et <span class="math inline">p_\theta(x_{0:T})=p(x_T)\prod_t p_\theta(x_{t-1}\mid x_t)</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathrm{ELBO}</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\!\left[\log\dfrac{p(x_T)\prod_{t=1}^{T}p_\theta(x_{t-1}\mid x_t)}{\prod_{t=1}^{T}q(x_t\mid x_{t-1})}\right]</span></td>
+<td style="text-align: left;">définitions</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\!\left[\log p(x_T)+\displaystyle\sum_{t=1}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}\right]</span></td>
+<td style="text-align: left;">le logarithme change les produits en sommes</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\!\left[\log p(x_T)+\log\dfrac{p_\theta(x_0\mid x_1)}{q(x_1\mid x_0)}+\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}\right]</span></td>
+<td style="text-align: left;">on isole <span class="math inline">t=1</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>2. Inverser les transitions de <span class="math inline">q</span>⁠.</strong> Pour <span class="math inline">t\ge2</span>⁠, on ajoute <span class="math inline">x_0</span> au conditionnement, puis on applique la formule de Bayes&nbsp;:</p>
+<p><span class="math display">q(x_t\mid x_{t-1})=q(x_t\mid x_{t-1},x_0)=\frac{q(x_{t-1}\mid x_t,x_0)\;q(x_t\mid x_0)}{q(x_{t-1}\mid x_0)}</span></p>
+<p>À <span class="math inline">t=1</span>⁠, le conditionnement porte déjà sur <span class="math inline">x_0</span>&nbsp;: c’est pourquoi on a isolé ce terme.</p>
+<p><strong>3. Substituer et séparer.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)\;q(x_{t-1}\mid x_0)}{q(x_{t-1}\mid x_t,x_0)\;q(x_t\mid x_0)}</span></td>
+<td style="text-align: left;">point 2</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\sum_{t=2}^{T}\log\frac{q(x_{t-1}\mid x_0)}{q(x_t\mid x_0)}</span></td>
+<td style="text-align: left;"><span class="math inline">\log(uv)=\log u+\log v</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\log\frac{q(x_1\mid x_0)}{q(x_T\mid x_0)}</span></td>
+<td style="text-align: left;">somme télescopique</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La seconde somme se simplifie parce que chaque dénominateur est le numérateur du terme suivant. Pour <span class="math inline">T=4</span>&nbsp;:</p>
+<p><span class="math display">\log\frac{q(x_1\mid x_0)}{\cancel{q(x_2\mid x_0)}}+\log\frac{\cancel{q(x_2\mid x_0)}}{\cancel{q(x_3\mid x_0)}}+\log\frac{\cancel{q(x_3\mid x_0)}}{q(x_4\mid x_0)}=\log\frac{q(x_1\mid x_0)}{q(x_4\mid x_0)}</span></p>
+<p><strong>4. Rassembler.</strong> Les deux <span class="math inline">q(x_1\mid x_0)</span> s’annulent&nbsp;:</p>
+<p><span class="math display">\mathrm{ELBO}=\mathbb E_q\!\left[\log\frac{p(x_T)}{q(x_T\mid x_0)}+\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\log p_\theta(x_0\mid x_1)\right]</span></p>
+<p><strong>5. Reconnaître des divergences.</strong> Le premier terme est <span class="math inline">-L_T</span> et le dernier <span class="math inline">-L_0</span>⁠. Pour chaque terme de la somme, on prend l’espérance en deux temps&nbsp;: sur <span class="math inline">x_{t-1}</span> à <span class="math inline">x_t</span> fixé, puis sur <span class="math inline">x_t</span>⁠.</p>
+<p><span class="math display">\mathbb E_{q(x_t\mid x_0)}\underbrace{\mathbb E_{q(x_{t-1}\mid x_t,x_0)}\!\left[\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}\right]}_{-D_{KL}\left(q(x_{t-1}\mid x_t,x_0)\,\Vert\,p_\theta(x_{t-1}\mid x_t)\right)}=-L_{t-1}</span></p>
+</div></details>
+<p>L’ELBO est ainsi une somme de termes, un par timestep, que l’on estime en tirant <span class="math inline">t</span> au hasard. Il reste à calculer la cible, <span class="math inline">q(x_{t-1}\mid x_t,x_0)</span>⁠.</p>
+</section>
+<section id="bon-pas" class="level3">
+<h3>Étape 4&nbsp;: le posterior <span class="math inline">q(x_{t-1}\mid x_t,x_0)</span></h3>
+<p>La transition inverse n’était pas calculable à cause des marginales (étape 2). Conditionnée à <span class="math inline">x_0</span>⁠, elle le devient, car la formule de Bayes ne contient plus que la transition du forward process et la forme fermée de l’étape 1, toutes gaussiennes&nbsp;:</p>
+<p><span class="math display">q(x_{t-1}\mid x_t,x_0)=\frac{q(x_t\mid x_{t-1})\;q(x_{t-1}\mid x_0)}{q(x_t\mid x_0)}</span></p>
+<p>où l’on a utilisé la propriété de Markov, <span class="math inline">q(x_t\mid x_{t-1},x_0)=q(x_t\mid x_{t-1})</span>⁠.</p>
+<div id="posterieur" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.7 (posterior).</strong></span> Pour <span class="math inline">t\ge2</span>⁠, <span class="math inline">q(x_{t-1}\mid x_t,x_0)=\mathcal N\big(x_{t-1};\ \tilde\mu_t(x_t,x_0),\ \tilde\beta_tI\big)</span> avec</p>
+<p><span class="math display">\tilde\mu_t(x_t,x_0)=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\,x_0+\frac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\,x_t,</span><span class="math display">\tilde\beta_t=\frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\,\beta_t</span></p>
+</div>
+<details class="preuve" id="preuve-posterieur"><summary>
+<span>Démonstration de la proposition 1.7</span><span class="idee">Le logarithme d’un produit de gaussiennes est un polynôme de degré 2 en <span class="math inline">x_{t-1}</span>&nbsp;: ses coefficients donnent la variance et la moyenne.</span>
+</summary><div class="corps">
+<p><strong>1. Passer au logarithme.</strong> Une gaussienne <span class="math inline">\mathcal N(m,vI)</span> a pour log‑densité <span class="math inline">-\frac1{2v}\lVert x-m\rVert^2</span>⁠, plus une constante. On cherche une loi en <span class="math inline">x_{t-1}</span>&nbsp;: tout ce qui n’en dépend pas va dans <span class="math inline">C</span>⁠, en particulier le dénominateur entier.</p>
+<p><span class="math display">\begin{aligned}\log q(x_{t-1}\mid x_t,x_0)=&amp;-\frac{\lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2}{2(1-\alpha_t)}\\&amp;-\frac{\lVert x_{t-1}-\sqrt{\bar\alpha_{t-1}}\,x_0\rVert^2}{2(1-\bar\alpha_{t-1})}+C\end{aligned}</span></p>
+<p><strong>2. Développer les deux carrés.</strong> Les termes barrés ne contiennent pas <span class="math inline">x_{t-1}</span> et rejoignent <span class="math inline">C</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\cancel{\lVert x_t\rVert^2}-2\sqrt{\alpha_t}\,x_t^\top x_{t-1}+\alpha_t\lVert x_{t-1}\rVert^2</span></td>
+<td style="text-align: left;">premier carré</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \lVert x_{t-1}-\sqrt{\bar\alpha_{t-1}}\,x_0\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\lVert x_{t-1}\rVert^2-2\sqrt{\bar\alpha_{t-1}}\,x_0^\top x_{t-1}+\cancel{\bar\alpha_{t-1}\lVert x_0\rVert^2}</span></td>
+<td style="text-align: left;">second carré</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>3. Regrouper</strong> les termes quadratiques, puis les termes linéaires.</p>
+<p><span class="math display">\log q(x_{t-1}\mid x_t,x_0)=-\tfrac12\,A\,\lVert x_{t-1}\rVert^2+B^\top x_{t-1}+C</span></p>
+<p><span class="math display">A=\frac{\alpha_t}{1-\alpha_t}+\frac{1}{1-\bar\alpha_{t-1}},</span><span class="math display"> B=\frac{\sqrt{\alpha_t}}{1-\alpha_t}\,x_t+\frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}\,x_0</span></p>
+<p><strong>4. Identifier la gaussienne.</strong> Celle de moyenne <span class="math inline">m</span> et de variance <span class="math inline">v</span> s’écrit</p>
+<p><span class="math display">-\tfrac1{2v}\lVert x-m\rVert^2=-\tfrac12\cdot\tfrac1v\,\lVert x\rVert^2+\tfrac1v\,m^\top x+C</span></p>
+<p>On identifie&nbsp;: <span class="math inline">\dfrac1v=A</span> et <span class="math inline">\dfrac{m}{v}=B</span>⁠. Donc <span class="math inline">\tilde\beta_t=\dfrac1A</span> et <span class="math inline">\tilde\mu_t=\tilde\beta_t\,B</span>⁠.</p>
+<p><strong>5. La variance.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle A</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)}{(1-\alpha_t)(1-\bar\alpha_{t-1})}</span></td>
+<td style="text-align: left;">même dénominateur</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{1-\bar\alpha_t}{(1-\alpha_t)(1-\bar\alpha_{t-1})}</span></td>
+<td style="text-align: left;">numérateur calculé à l’étape 1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \tilde\beta_t=\dfrac1A</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\,\beta_t</span></td>
+<td style="text-align: left;">on inverse, <span class="math inline">1-\alpha_t=\beta_t</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>6. La moyenne</strong>, coefficient par coefficient dans <span class="math inline">\tilde\beta_t\,B</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">devant <span class="math inline">\displaystyle x_t</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle \dfrac{(1-\alpha_t)(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{\alpha_t}}{1-\alpha_t}=\dfrac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}</span></td>
+<td style="text-align: left;"><span class="math inline">1-\alpha_t</span> se simplifie</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">devant <span class="math inline">\displaystyle x_0</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle \dfrac{(1-\alpha_t)(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}=\dfrac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}</span></td>
+<td style="text-align: left;"><span class="math inline">1-\bar\alpha_{t-1}</span> se simplifie</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>La moyenne <span class="math inline">\tilde\mu_t</span> est une combinaison linéaire de l’image <span class="math inline">x_0</span> et de l’état <span class="math inline">x_t</span>⁠. Le poids de <span class="math inline">x_0</span> vaut 0,545 pour <span class="math inline">t=2</span> et 0,00013 pour <span class="math inline">t=1000</span>&nbsp;: à fort bruit, une transition change peu l’état, et <span class="math inline">\tilde\mu_t</span> reste voisine de <span class="math inline">x_t</span>⁠. À <span class="math inline">t=1</span>⁠, la variance <span class="math inline">\tilde\beta_1</span> est nulle, puisque l’état suivant est <span class="math inline">x_0</span> lui-même.</p>
+<p><strong>Le choix de <span class="math inline">\sigma_t^2</span>⁠.</strong> On peut maintenant fixer la variance du modèle. Si la variance des données ne dépasse pas 1, celle de la vraie transition inverse est en moyenne comprise entre <span class="math inline">\tilde\beta_t</span> et <span class="math inline">\beta_t</span> (<a href="#preuve-variance">démonstration</a>). DDPM essaie ces deux valeurs, qui diffèrent de moins de 2&nbsp;% à partir de <span class="math inline">t=100</span>⁠. Mon code prend <span class="math inline">\tilde\beta_t</span>⁠.</p>
+<p>La cible est donc connue, et les deux lois de chaque divergence sont gaussiennes. Il reste à calculer cette divergence, puis à éliminer <span class="math inline">x_0</span> de la cible&nbsp;: cette image est connue à l’entraînement, mais pas à la génération.</p>
+</section>
+<section id="mse" class="level3">
+<h3>Étape 5&nbsp;: de la divergence à la perte</h3>
+<p><strong>De la divergence à un écart entre moyennes.</strong> La divergence entre deux gaussiennes isotropes a une forme fermée (lemme 1.8). Comme les variances sont fixées, seul l’écart entre les moyennes dépend de <span class="math inline">\theta</span>&nbsp;:</p>
+<p><span class="math display">L_{t-1}=\frac1{2\sigma_t^2}\,\mathbb E_q\,\lVert\tilde\mu_t(x_t,x_0)-\mu_\theta(x_t,t)\rVert^2+C_t</span></p>
+<p>où <span class="math inline">C_t</span> ne dépend pas de <span class="math inline">\theta</span>⁠.</p>
+<details class="preuve" id="preuve-kl-gaussiennes"><summary>
+<span>Démonstration&nbsp;: la divergence entre deux gaussiennes (lemme 1.8)</span><span class="idee">On écrit <span class="math inline">z-\mu_2=(z-\mu_1)+(\mu_1-\mu_2)</span>&nbsp;: deux moments de <span class="math inline">z</span> suffisent.</span>
+</summary><div class="corps">
+<div class="lemme">
+<p><span class="enonce"><strong>Lemme 1.8.</strong></span> Soit <span class="math inline">\mu_1,\mu_2\in\mathbb R^d</span> et <span class="math inline">\sigma_1,\sigma_2&gt;0</span>⁠. Alors</p>
+<p><span class="math display">D_{KL}\big(\mathcal N(\mu_1,\sigma_1^2I)\,\Vert\,\mathcal N(\mu_2,\sigma_2^2I)\big)=\frac12\left[d\log\frac{\sigma_2^2}{\sigma_1^2}-d+d\,\frac{\sigma_1^2}{\sigma_2^2}+\frac{\lVert\mu_1-\mu_2\rVert^2}{\sigma_2^2}\right]</span></p>
+</div>
+<p>On prend l’espérance de <span class="math inline">\log\frac{p_1(z)}{p_2(z)}</span> pour <span class="math inline">z\sim\mathcal N(\mu_1,\sigma_1^2I)</span>&nbsp;: il suffit de deux moments de <span class="math inline">z</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle D_{KL}</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac d2\log\dfrac{\sigma_2^2}{\sigma_1^2}-\dfrac{\mathbb E\lVert z-\mu_1\rVert^2}{2\sigma_1^2}+\dfrac{\mathbb E\lVert z-\mu_2\rVert^2}{2\sigma_2^2}</span></td>
+<td style="text-align: left;">logarithme des deux densités</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert z-\mu_1\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =d\,\sigma_1^2</span></td>
+<td style="text-align: left;">variance de <span class="math inline">z</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert z-\mu_2\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =d\,\sigma_1^2+\lVert\mu_1-\mu_2\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">z-\mu_2=(z-\mu_1)+(\mu_1-\mu_2)</span>⁠, terme croisé nul</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Application à <span class="math inline">L_{t-1}</span>⁠.</strong> On prend <span class="math inline">\mu_1=\tilde\mu_t</span>⁠, <span class="math inline">\sigma_1^2=\tilde\beta_t</span>⁠, <span class="math inline">\mu_2=\mu_\theta</span> et <span class="math inline">\sigma_2^2=\sigma_t^2</span>⁠. La constante <span class="math inline">C_t</span> réunit les trois premiers termes. Elle est nulle si <span class="math inline">\sigma_t^2=\tilde\beta_t</span>⁠.</p>
+<p><strong>Application à <span class="math inline">L_T</span>⁠.</strong> On prend <span class="math inline">\mu_1=\sqrt{\bar\alpha_T}\,x_0</span>⁠, <span class="math inline">\sigma_1^2=1-\bar\alpha_T</span>⁠, <span class="math inline">\mu_2=0</span> et <span class="math inline">\sigma_2^2=1</span>⁠. Comme les pixels sont dans <span class="math inline">[-1,1]</span>⁠, <span class="math inline">\lVert x_0\rVert^2\le d</span> et l’on obtient <span class="math inline">L_T\le-\frac d2\log(1-\bar\alpha_T)</span>⁠, soit <span class="math inline">3\cdot10^{-5}</span> bit par dimension avec le schedule de DDPM. Partir de <span class="math inline">\mathcal N(0,I)</span> est donc légitime.</p>
+</div></details>
+<p><strong>De la moyenne au bruit.</strong> La cible <span class="math inline">\tilde\mu_t</span> dépend de <span class="math inline">x_0</span>⁠. Or <span class="math inline">x_0=\big(x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon\big)/\sqrt{\bar\alpha_t}</span>&nbsp;: à <span class="math inline">x_t</span> connu, estimer <span class="math inline">x_0</span> ou <span class="math inline">\varepsilon</span> est équivalent, à une <a href="#cibles">pondération</a> près. Ho et al.&nbsp;estiment <span class="math inline">\varepsilon</span>⁠, qui donnait de meilleures images. On donne donc à <span class="math inline">\mu_\theta</span> la forme de <span class="math inline">\tilde\mu_t</span>⁠, où <span class="math inline">\varepsilon</span> est remplacé par la sortie d’un réseau, <span class="math inline">\varepsilon_\theta(x_t,t)</span>⁠.</p>
+<div id="predire-le-bruit" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.9 (prédire le bruit).</strong></span> Soit <span class="math inline">x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon</span>⁠, avec <span class="math inline">\varepsilon\sim\mathcal N(0,I)</span>⁠. Alors</p>
+<p><span class="math display">\tilde\mu_t=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon\Big)</span></p>
+<p>Si l’on paramètre de même la moyenne du modèle,</p>
+<p><span class="math display">\mu_\theta(x_t,t)=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\Big)</span></p>
+<p>alors, à une constante indépendante de <span class="math inline">\theta</span> près,</p>
+<p><span class="math display">L_{t-1}=\frac{\beta_t^2}{2\sigma_t^2\,\alpha_t(1-\bar\alpha_t)}\ \mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2</span></p>
+</div>
+<details class="preuve" id="preuve-mse"><summary>
+<span>Démonstration de la proposition 1.9</span><span class="idee">On exprime <span class="math inline">x_0</span> en fonction de <span class="math inline">x_t</span> et de <span class="math inline">\varepsilon</span>&nbsp;: les deux moyennes ont alors le même terme en <span class="math inline">x_t</span>⁠. Les coefficients se simplifient grâce à <span class="math inline">\bar\alpha_t=\alpha_t\bar\alpha_{t-1}</span>⁠.</span>
+</summary><div class="corps">
+<p><strong>1. Éliminer <span class="math inline">x_0</span>⁠.</strong> On reporte <span class="math inline">x_0=\dfrac{x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon}{\sqrt{\bar\alpha_t}}</span> dans la <a href="#posterieur">proposition 1.7</a>&nbsp;:</p>
+<p><span class="math display">\tilde\mu_t=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\cdot\frac{x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon}{\sqrt{\bar\alpha_t}}+\frac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\,x_t</span></p>
+<p>La suite n’utilise qu’une identité&nbsp;: <span class="math inline">\bar\alpha_t=\alpha_t\bar\alpha_{t-1}</span>⁠, donc <span class="math inline">\sqrt{\bar\alpha_{t-1}}\big/\sqrt{\bar\alpha_t}=1\big/\sqrt{\alpha_t}</span>⁠.</p>
+<p><strong>2. Le coefficient de <span class="math inline">x_t</span>⁠.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle M</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{1}{1-\bar\alpha_t}\left[\dfrac{\beta_t}{\sqrt{\alpha_t}}+\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})\right]</span></td>
+<td style="text-align: left;">l’identité ci-dessus</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\beta_t+\alpha_t(1-\bar\alpha_{t-1})}{\sqrt{\alpha_t}\,(1-\bar\alpha_t)}</span></td>
+<td style="text-align: left;"><span class="math inline">1/\sqrt{\alpha_t}</span> en facteur</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{(1-\alpha_t)+\alpha_t-\bar\alpha_t}{\sqrt{\alpha_t}\,(1-\bar\alpha_t)}</span></td>
+<td style="text-align: left;"><span class="math inline">\beta_t=1-\alpha_t</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac1{\sqrt{\alpha_t}}</span></td>
+<td style="text-align: left;">le numérateur vaut <span class="math inline">1-\bar\alpha_t</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>3. Le coefficient de <span class="math inline">\varepsilon</span>⁠.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle N</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\dfrac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}}</span></td>
+<td style="text-align: left;">lu au point 1</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\dfrac{\beta_t}{\sqrt{\alpha_t}\,\sqrt{1-\bar\alpha_t}}</span></td>
+<td style="text-align: left;">la même identité, puis <span class="math inline">\frac{\sqrt u}{u}=\frac1{\sqrt u}</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>En factorisant <span class="math inline">1/\sqrt{\alpha_t}</span>⁠, on obtient la moyenne annoncée.</p>
+<p><strong>4. La perte.</strong> Dans la différence des moyennes, les termes en <span class="math inline">x_t</span> s’annulent&nbsp;:</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mu_\theta-\tilde\mu_t</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{1}{\sqrt{\alpha_t}}\cdot\dfrac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\big(\varepsilon-\varepsilon_\theta\big)</span></td>
+<td style="text-align: left;">on soustrait</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \lVert\mu_\theta-\tilde\mu_t\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\beta_t^2}{\alpha_t(1-\bar\alpha_t)}\,\lVert\varepsilon-\varepsilon_\theta\rVert^2</span></td>
+<td style="text-align: left;">on élève au carré</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>On divise par <span class="math inline">2\sigma_t^2</span>⁠.</p>
+<p><strong>5. Le terme <span class="math inline">L_0</span>⁠.</strong> Si l’on évalue <span class="math inline">p_\theta(x_0\mid x_1)</span> comme une densité gaussienne, <span class="math inline">L_0=\frac1{2\sigma_1^2}\mathbb E\lVert x_0-\mu_\theta(x_1,1)\rVert^2</span> à une constante près. Or, à <span class="math inline">t=1</span>⁠, la moyenne annoncée vaut <span class="math inline">\tilde\mu_1=x_0</span>⁠, car <span class="math inline">\bar\alpha_1=\alpha_1</span>⁠. La même expression vaut donc à <span class="math inline">t=1</span>⁠, avec <span class="math inline">\sigma_1^2=\beta_1</span>&nbsp;: une seule perte couvre tous les timesteps.</p>
+</div></details>
+<p>La moyenne <span class="math inline">\mu_\theta</span> retire à <span class="math inline">x_t</span> une partie du bruit prédit, puis divise par <span class="math inline">\sqrt{\alpha_t}</span>⁠, ce qui compense l’atténuation du forward process.</p>
+<p><strong>La perte simplifiée.</strong> L’ELBO pondère l’erreur sur le bruit par un facteur qui dépend de <span class="math inline">t</span>⁠. Avec <span class="math inline">\sigma_t^2=\beta_t</span>⁠, il vaut 0,5 à <span class="math inline">t=1</span> et ne dépasse guère 0,01 à partir de <span class="math inline">t=100</span>&nbsp;: l’ELBO pondère surtout les premiers timesteps, où le bruit est imperceptible. Ho et al.&nbsp;remplacent ce facteur par 1.</p>
+<div id="perte-simple" class="definition">
+<p><span class="enonce"><strong>Définition 1.10 (perte simplifiée).</strong></span> Avec <span class="math inline">t</span> tiré uniformément dans <span class="math inline">\{1,\dots,T\}</span>⁠,</p>
+<div class="cle">
+<p><span class="math display">\mathcal L_{simple}=\mathbb E_{t,x_0,\varepsilon}\Big[\big\lVert\varepsilon-\varepsilon_\theta\big(\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\ t\big)\big\rVert^2\Big]</span></p>
+</div>
+</div>
+<p>Cette perte n’est plus une borne de la vraisemblance, mais une version repondérée, qui donne plus de poids aux niveaux de bruit où se forme la structure de l’image. Le choix est empirique&nbsp;: sur CIFAR‑10, Ho et al.&nbsp;obtiennent une <a href="#fid">FID</a> de 3,17 avec <span class="math inline">\mathcal L_{simple}</span>⁠, contre 13,51 avec les poids de l’ELBO (plus la FID est basse, meilleures sont les images).</p>
+<p>La démonstration est complète&nbsp;: maximiser une borne de la vraisemblance revient, à une pondération près, à prédire par moindres carrés le bruit contenu dans <span class="math inline">x_t</span>⁠.</p>
+</section>
+<section id="algorithmes" class="level3">
+<h3>Entraîner et échantillonner</h3>
+<p><strong>L’entraînement</strong> minimise <span class="math inline">\mathcal L_{simple}</span> par descente de gradient. Pour chaque image du batch, on tire <span class="math inline">t</span> et <span class="math inline">\varepsilon</span>⁠, on calcule <span class="math inline">x_t</span> par la forme fermée (<code>q_sample</code>), et la perte est l’erreur quadratique moyenne entre <span class="math inline">\varepsilon</span> et <span class="math inline">\varepsilon_\theta(x_t,t)</span>⁠.</p>
+<figure class="schema wide" data-schema="ddpm-train"><div class="cadre"></div>
+<figcaption>
+<p>Une itération d’entraînement. La chaîne n’est jamais parcourue&nbsp;: chaque image est bruitée en un tirage, à un timestep choisi au hasard.</p>
+</figcaption>
+</figure>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 1&nbsp;: entraînement</strong></p>
+<ol type="1">
+<li><strong>répéter</strong></li>
+<li><span class="dans"><span class="math inline">x_0\sim q(x_0)</span></span></li>
+<li><span class="dans"><span class="math inline">t\sim\mathcal U(\{1,\dots,T\})</span></span></li>
+<li><span class="dans"><span class="math inline">\varepsilon\sim\mathcal N(0,I)</span></span></li>
+<li><span class="dans"><span class="math inline">x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon</span></span></li>
+<li><span class="dans">descente de gradient sur <span class="math inline">\nabla_\theta\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2</span></span></li>
+<li><strong>jusqu’à</strong> convergence</li>
+</ol>
+</div>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/ddpm/diffusion.py#L16-L21"><code>ddpm/diffusion.py</code> <span>lignes 16 à 21</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>B <span class="op">=</span> x0.shape[<span class="dv">0</span>]</span>
+<span>t <span class="op">=</span> torch.randint(<span class="dv">0</span>,<span class="bu">len</span>(<span class="va">self</span>.scheduler.betas),(B,),device<span class="op">=</span><span class="va">self</span>.device)</span>
+<span>noise <span class="op">=</span> torch.randn_like(x0)</span>
+<span>x_t <span class="op">=</span> <span class="va">self</span>.scheduler.q_sample(x0, t, noise)</span>
+<span>pred_noise<span class="op">=</span> <span class="va">self</span>.model(x_t, t)</span>
+<span><span class="cf">return</span> F.mse_loss(pred_noise,noise)</span></code></pre></div></div>
+</div>
+</div>
+<p><strong>L’échantillonnage</strong> suit le reverse process. On tire <span class="math inline">x_T\sim\mathcal N(0,I)</span>⁠, puis on échantillonne <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span> pour <span class="math inline">t=T,\dots,1</span>⁠, avec la moyenne de la proposition 1.9&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">x_{t-1}=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\Big)+\sigma_t\,z,</span><span class="math display"> z\sim\mathcal N(0,I)</span></p>
+</div>
+<p>À chaque itération, le réseau prédit <span class="math inline">\hat\varepsilon</span>⁠, <code>p_mean</code> calcule la moyenne, et l’on ajoute le bruit <span class="math inline">\sigma_tz</span>⁠. Le résultat est l’entrée de l’itération suivante.</p>
+<figure class="schema wide" data-schema="ddpm-sample"><div class="cadre"></div>
+<figcaption>
+<p>La boucle d’échantillonnage. Le réseau est évalué une fois par timestep, soit <span class="math inline">T=1000</span> fois par image.</p>
+</figcaption>
+</figure>
+<p>Le terme <span class="math inline">\sigma_tz</span> est nécessaire&nbsp;: sans lui, on prendrait la moyenne de <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span> au lieu de l’échantillonner, et la variance diminuerait à chaque transition. Pour des données gaussiennes de variance 1, par exemple, la moyenne vaut <span class="math inline">\sqrt{\alpha_t}\,x_t</span>&nbsp;: après mille transitions, il ne resterait que 0,6&nbsp;% de l’amplitude de <span class="math inline">x_T</span>⁠, et tous les échantillons seraient confondus avec l’image moyenne. À la dernière transition, en revanche, on rend directement la moyenne&nbsp;: un bruit ajouté là resterait dans l’image.</p>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 2&nbsp;: échantillonnage</strong></p>
+<ol type="1">
+<li><span class="math inline">x_T\sim\mathcal N(0,I)</span></li>
+<li><strong>pour</strong> <span class="math inline">t=T,\dots,1</span> <strong>faire</strong></li>
+<li><span class="dans"><span class="math inline">\hat\varepsilon=\varepsilon_\theta(x_t,t)</span></span></li>
+<li><span class="dans"><span class="math inline">\mu_\theta=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\hat\varepsilon\Big)</span></span></li>
+<li><span class="dans"><span class="math inline">z\sim\mathcal N(0,I)</span> <strong>si</strong> <span class="math inline">t&gt;1</span>⁠, <strong>sinon</strong> <span class="math inline">z=0</span></span></li>
+<li><span class="dans"><span class="math inline">x_{t-1}=\mu_\theta+\sigma_t\,z</span></span></li>
+<li><strong>fin pour</strong></li>
+<li><strong>renvoyer</strong> <span class="math inline">x_0</span></li>
+</ol>
+</div>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/ddpm/diffusion.py#L29-L40"><code>ddpm/diffusion.py</code> <span>lignes 29 à 40</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">for</span> t_val <span class="kw">in</span> <span class="bu">reversed</span>(<span class="bu">range</span>(T)):</span>
+<span>    t <span class="op">=</span> torch.full((n_samples,), t_val, device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    pred_noise <span class="op">=</span> <span class="va">self</span>.model(x, t)</span>
+<span>    mean <span class="op">=</span> <span class="va">self</span>.scheduler.p_mean(x, t, pred_noise)</span>
+<span>    <span class="cf">if</span> t_val <span class="op">&gt;</span> <span class="dv">0</span>:</span>
+<span>        <span class="co"># Ajoute le bruit stochastique σ_t * z (sauf au dernier pas)</span></span>
+<span>        std <span class="op">=</span> <span class="va">self</span>.scheduler.p_variance(t, x.shape)</span>
+<span>        z <span class="op">=</span> torch.randn_like(x)</span>
+<span>        x <span class="op">=</span> mean <span class="op">+</span> std <span class="op">*</span> z</span>
+<span>    <span class="cf">else</span>:</span>
+<span>        <span class="co"># Dernier pas : on retourne directement la moyenne (pas de bruit)</span></span>
+<span>        x <span class="op">=</span> mean</span></code></pre></div></div>
+</div>
+</div>
+<p>Trois points d’implémentation&nbsp;:</p>
+<ul>
+<li>Dans le code, <code>t</code> va de 0 à 999 et <code>alpha_cumprod[0]</code> est <span class="math inline">\bar\alpha_1</span>⁠. La valeur <span class="math inline">\bar\alpha_0=1</span>⁠, celle de l’image sans bruit, n’est pas dans le tableau.</li>
+<li>Changer <span class="math inline">T</span> impose de changer les <span class="math inline">\beta_t</span>⁠. Avec <span class="math inline">T=100</span> et les mêmes bornes, <span class="math inline">\bar\alpha_T=0{,}36</span>&nbsp;: <span class="math inline">x_T</span> contient encore 60&nbsp;% de l’amplitude de l’image, et partir de <span class="math inline">\mathcal N(0,I)</span> n’est plus justifié.</li>
+<li>On échantillonne avec une moyenne exponentielle des poids, l’<a href="#ema">EMA</a>, plutôt qu’avec les derniers poids obtenus.</li>
+</ul>
+</section>
+<section id="optimum" class="level3">
+<h3>Ce que le réseau apprend</h3>
+<p>Plusieurs couples <span class="math inline">(x_0,\varepsilon)</span> donnent le même <span class="math inline">x_t</span>&nbsp;: l’entrée du réseau ne détermine pas le bruit. Le minimum des moindres carrés est alors atteint par l’espérance de <span class="math inline">\varepsilon</span> sachant <span class="math inline">x_t</span>⁠.</p>
+<div id="esperance-conditionnelle" class="proposition">
+<p><span class="enonce"><strong>Proposition 1.11 (espérance conditionnelle).</strong></span> Soit <span class="math inline">t</span> fixé. Parmi les fonctions <span class="math inline">f</span> telles que <span class="math inline">\mathbb E\lVert f(x_t)\rVert^2&lt;\infty</span>⁠, l’erreur <span class="math inline">\mathbb E\lVert\varepsilon-f(x_t)\rVert^2</span> est minimale pour <span class="math inline">f(x_t)=\varepsilon^\star(x_t,t)=\mathbb E[\varepsilon\mid x_t]</span>⁠, et ce minimum est unique presque partout. De même, la meilleure estimation de l’image est <span class="math inline">\mathbb E[x_0\mid x_t]</span>⁠.</p>
+</div>
+<details class="preuve" id="preuve-optimum"><summary>
+<span>Démonstration de la proposition 1.11</span><span class="idee">On ajoute et retire <span class="math inline">\mathbb E[\varepsilon\mid x_t]</span>&nbsp;: l’erreur se sépare en un terme indépendant de <span class="math inline">f</span> et un terme que l’on peut annuler.</span>
+</summary><div class="corps">
+<p>Posons <span class="math inline">m=\mathbb E[\varepsilon\mid x_t]</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert\varepsilon-f(x_t)\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert(\varepsilon-m)+(m-f(x_t))\rVert^2</span></td>
+<td style="text-align: left;">on ajoute et retire <span class="math inline">m</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert\varepsilon-m\rVert^2+\mathbb E\lVert m-f(x_t)\rVert^2+2\,\mathbb E\big[(\varepsilon-m)^\top(m-f(x_t))\big]</span></td>
+<td style="text-align: left;">on développe</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert\varepsilon-m\rVert^2+\mathbb E\lVert m-f(x_t)\rVert^2</span></td>
+<td style="text-align: left;">à <span class="math inline">x_t</span> fixé, <span class="math inline">\varepsilon-m</span> est de moyenne nulle</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Le premier terme ne dépend pas de <span class="math inline">f</span>⁠. Le second est nul si et seulement si <span class="math inline">f=m</span> presque partout. Le calcul est le même pour <span class="math inline">x_0</span>⁠.</p>
+</div></details>
+<p>Cette proposition a trois conséquences.</p>
+<ul>
+<li><strong>Le modèle atteint la moyenne cherchée.</strong> À <span class="math inline">x_t</span> fixé, <span class="math inline">\mu_\theta</span> est affine en <span class="math inline">\varepsilon_\theta</span>⁠. À l’optimum, elle vaut donc <span class="math inline">\mathbb E[\tilde\mu_t\mid x_t]=\mathbb E[x_{t-1}\mid x_t]</span>&nbsp;: c’est la moyenne <span class="math inline">m_t</span> du <a href="#theoreme-inverse">théorème 1.3</a>. Le réseau est entraîné sur le posterior, que l’on sait calculer, et il apprend la transition inverse, que l’on ne savait pas calculer.</li>
+<li><strong>La pondération ne déplace pas l’optimum.</strong> Le minimum est atteint à chaque <span class="math inline">t</span> séparément&nbsp;: multiplier l’erreur par un poids positif <span class="math inline">\lambda(t)</span> ne le change pas. C’est ce qui justifie <span class="math inline">\mathcal L_{simple}</span>⁠. Le poids ne règle que la répartition de la capacité du réseau entre les niveaux de bruit.</li>
+<li><strong>L’image estimée est floue à fort bruit.</strong> Le bruit prédit donne une estimation de l’image, <span class="math inline">\hat x_0=\big(x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon_\theta\big)/\sqrt{\bar\alpha_t}</span>⁠, qui approche <span class="math inline">\mathbb E[x_0\mid x_t]</span>⁠. Quand <span class="math inline">t</span> est grand, c’est une moyenne de nombreuses images compatibles avec <span class="math inline">x_t</span>⁠. Une seule évaluation depuis <span class="math inline">x_T</span> donnerait l’image moyenne du jeu de données&nbsp;: il faut plusieurs transitions pour qu’un échantillon se précise.</li>
+</ul>
+<figure class="fig wide" data-fig="generation"><div class="cadre"></div>
+<figcaption>
+<p>Douze échantillons de mon DDPM, entraîné sur MNIST, sans sélection, avec <span class="math inline">x_t</span> à gauche et l’estimation <span class="math inline">\hat x_0</span> à droite. À fort bruit, <span class="math inline">\hat x_0</span> est une moyenne floue. Elle se précise quand <span class="math inline">t</span> diminue&nbsp;: à <span class="math inline">t=250</span>, 10 chiffres sur 12 ont déjà leur classe finale. Version réduite&nbsp;: images 16×16, 2 millions de paramètres.</p>
+</figcaption>
+</figure>
+<p>La composition apparaît avant les détails. En effet, la puissance d’une image se concentre dans les basses fréquences, alors que celle du bruit est la même à toutes les fréquences&nbsp;: les détails sont les premiers masqués par le forward process, et les derniers retrouvés par le reverse process.</p>
+</section>
+</section>
+<section id="complements" class="level2">
+<h2>Compléments</h2>
+<p>La démonstration ne dépend pas de ce qui suit. Les deux premiers blocs approfondissent deux choix de DDPM, la perte et la variance. Les trois suivants portent sur la mémorisation, l’entraînement et l’évaluation.</p>
+<details class="preuve" id="cibles"><summary>
+<span>La cible et la pondération de la perte&nbsp;: <span class="math inline">\varepsilon</span>⁠, <span class="math inline">x_0</span> ou <span class="math inline">v</span>&nbsp;; ELBO, <span class="math inline">\mathcal L_{simple}</span> ou Min‑SNR (propositions 1.12 et 1.13)</span><span class="idee">À <span class="math inline">x_t</span> connu, <span class="math inline">\varepsilon</span>⁠, <span class="math inline">x_0</span> et <span class="math inline">v</span> se déduisent l’un de l’autre&nbsp;: changer de cible revient à changer la pondération.</span>
+</summary><div class="corps">
+<p><strong>Prédire <span class="math inline">\varepsilon</span>⁠, <span class="math inline">x_0</span> ou <span class="math inline">v</span>⁠.</strong> Notons <span class="math inline">a_t=\sqrt{\bar\alpha_t}</span> et <span class="math inline">s_t=\sqrt{1-\bar\alpha_t}</span>⁠, et définissons la vitesse <span class="math inline">v=a_t\varepsilon-s_tx_0</span>⁠.</p>
+<div class="proposition">
+<p><span class="enonce"><strong>Proposition 1.12.</strong></span> À <span class="math inline">x_t</span> connu, chacune des trois prédictions <span class="math inline">\hat\varepsilon</span>⁠, <span class="math inline">\hat x_0</span> et <span class="math inline">\hat v</span> détermine les deux autres, et</p>
+<p><span class="math display">\lVert\varepsilon-\hat\varepsilon\rVert^2=\mathrm{SNR}\cdot\lVert x_0-\hat x_0\rVert^2,</span><span class="math display">\lVert v-\hat v\rVert^2=(1+\mathrm{SNR})\cdot\lVert x_0-\hat x_0\rVert^2</span></p>
+</div>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle x_0-\hat x_0</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\dfrac{s_t}{a_t}(\varepsilon-\hat\varepsilon)</span></td>
+<td style="text-align: left;"><span class="math inline">x_t=a_tx_0+s_t\varepsilon</span> est fixé</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle a_tx_t-s_tv</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =(a_t^2+s_t^2)\,x_0=x_0</span></td>
+<td style="text-align: left;">les termes en <span class="math inline">\varepsilon</span> s’annulent</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle x_0-\hat x_0</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-s_t(v-\hat v)</span></td>
+<td style="text-align: left;">on retranche la même égalité pour <span class="math inline">\hat v</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>On élève au carré, avec <span class="math inline">a_t^2/s_t^2=\mathrm{SNR}</span> et <span class="math inline">1/s_t^2=1+\mathrm{SNR}</span>⁠.</p>
+<p>Changer de cible revient à changer la pondération de l’erreur sur <span class="math inline">x_0</span>⁠. Il existe un cas où le choix est imposé&nbsp;: si <span class="math inline">\mathrm{SNR}(T)=0</span>⁠, prédire <span class="math inline">\varepsilon</span> à <span class="math inline">t=T</span> ne donne aucune information sur l’image, alors que <span class="math inline">v=-x_0</span> reste informatif. Les schedules qui vont jusqu’au bruit pur utilisent donc <span class="math inline">v</span>⁠, et les <a href="flots.html#flot">flows</a> une cible voisine.</p>
+<p><strong>Limite.</strong> L’équivalence ne vaut que pour un réseau de capacité illimitée. Or on suppose souvent que les images naturelles sont proches d’une variété de petite dimension, alors que le bruit occupe tout l’espace. <a href="https://arxiv.org/abs/2511.13720">Li et He (2025)</a> s’appuient sur cette hypothèse pour prédire <span class="math inline">x_0</span> directement en pixels, avec de très grands patchs.</p>
+<p><strong>Comparer les pondérations.</strong> Grâce à la proposition 1.12, toute perte s’écrit comme l’erreur sur l’image, <span class="math inline">\lVert x_0-\hat x_0\rVert^2</span>⁠, multipliée par une fonction du SNR.</p>
+<div class="proposition">
+<p><span class="enonce"><strong>Proposition 1.13 (ELBO et SNR).</strong></span> Pour <span class="math inline">\sigma_t^2=\tilde\beta_t</span> et <span class="math inline">t\ge2</span>⁠,</p>
+<p><span class="math display">L_{t-1}=\tfrac12\big(\mathrm{SNR}(t-1)-\mathrm{SNR}(t)\big)\ \mathbb E\,\lVert x_0-\hat x_0(x_t,t)\rVert^2</span></p>
+</div>
+<p>Par la proposition 1.7, <span class="math inline">\tilde\mu_t-\mu_\theta=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}(x_0-\hat x_0)</span>⁠. Le lemme 1.8 donne le facteur</p>
+<p><span class="math display">\frac{1}{2\tilde\beta_t}\cdot\frac{\bar\alpha_{t-1}\beta_t^2}{(1-\bar\alpha_t)^2}=\frac{\bar\alpha_{t-1}\,\beta_t}{2(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}</span></p>
+<p>D’autre part,</p>
+<p><span class="math display">\mathrm{SNR}(t-1)-\mathrm{SNR}(t)=\frac{\bar\alpha_{t-1}-\bar\alpha_t}{(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}=\frac{\bar\alpha_{t-1}\,\beta_t}{(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}</span></p>
+<p>Quand <span class="math inline">T\to\infty</span>⁠, la somme des <span class="math inline">L_{t-1}</span> devient une intégrale par rapport au SNR&nbsp;: la borne ne dépend plus du schedule que par les valeurs du SNR à ses deux extrémités (<a href="https://arxiv.org/abs/2107.00630">Kingma et al., 2021</a>).</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Perte</th>
+<th style="text-align: left;">Poids de l’erreur sur <span class="math inline">x_0</span></th>
+<th style="text-align: left;">Poids de l’erreur sur <span class="math inline">\varepsilon</span></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">ELBO, <span class="math inline">\sigma_t^2=\tilde\beta_t</span></td>
+<td style="text-align: left;"><span class="math inline">\frac12\big(\mathrm{SNR}(t-1)-\mathrm{SNR}(t)\big)</span></td>
+<td style="text-align: left;">le même, divisé par <span class="math inline">\mathrm{SNR}(t)</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">\mathcal L_{simple}</span></td>
+<td style="text-align: left;"><span class="math inline">\mathrm{SNR}(t)</span></td>
+<td style="text-align: left;">1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Min‑SNR</td>
+<td style="text-align: left;"><span class="math inline">\min(\mathrm{SNR}(t),\gamma)</span>⁠, avec <span class="math inline">\gamma=5</span></td>
+<td style="text-align: left;"><span class="math inline">\min(\mathrm{SNR}(t),\gamma)\,/\,\mathrm{SNR}(t)</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Min‑SNR.</strong> <a href="https://arxiv.org/abs/2303.09556">Hang et al.&nbsp;(2023)</a> observent que les gradients de niveaux de bruit éloignés peuvent se contredire. Ils plafonnent le poids à <span class="math inline">\gamma</span>⁠, ce qui réduit l’influence des timesteps presque sans bruit. Avec le schedule linéaire, seuls les 130 premiers sont concernés. Sur ImageNet 256×256, ils atteignent une FID de 10 en 3,4 fois moins d’itérations qu’avec les pondérations précédentes.</p>
+</div></details>
+<details class="preuve" id="preuve-variance"><summary>
+<span>La variance de la transition inverse est comprise entre <span class="math inline">\tilde\beta_t</span> et <span class="math inline">\beta_t</span> (proposition 1.14)</span><span class="idee">La formule de la variance totale sépare le bruit de la transition et ce que l’on ignore de <span class="math inline">x_0</span>⁠.</span>
+</summary><div class="corps">
+<div class="proposition">
+<p><span class="enonce"><strong>Proposition 1.14.</strong></span> En notant <span class="math inline">w_t=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}</span> le poids de <span class="math inline">x_0</span> dans <span class="math inline">\tilde\mu_t</span>⁠,</p>
+<p><span class="math display">\mathrm{Var}(x_{t-1}\mid x_t)=\tilde\beta_t\,I+w_t^2\,\mathrm{Var}(x_0\mid x_t)</span></p>
+<p>Elle vaut <span class="math inline">\tilde\beta_t\,I</span> si <span class="math inline">x_0</span> est constante, et <span class="math inline">\beta_t\,I</span> si <span class="math inline">x_0\sim\mathcal N(0,I)</span>⁠. Dès que chaque coordonnée de <span class="math inline">x_0</span> a une variance d’au plus 1, ce qui est toujours vrai pour des pixels dans <span class="math inline">[-1,1]</span>⁠, elle est comprise entre les deux, coordonnée par coordonnée et en moyenne sur <span class="math inline">x_t</span>⁠.</p>
+</div>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathrm{Var}(x_{t-1}\mid x_t)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\big[\mathrm{Var}(x_{t-1}\mid x_t,x_0)\big]+\mathrm{Var}\big(\tilde\mu_t(x_t,x_0)\big)</span></td>
+<td style="text-align: left;">variance totale, à <span class="math inline">x_t</span> fixé</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tilde\beta_t\,I+w_t^2\,\mathrm{Var}(x_0\mid x_t)</span></td>
+<td style="text-align: left;">proposition 1.7, et <span class="math inline">x_t</span> est fixé</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Donnée constante.</strong> <span class="math inline">\mathrm{Var}(x_0\mid x_t)=0</span>⁠, et il reste <span class="math inline">\tilde\beta_t</span>⁠.</p>
+<p><strong>Données gaussiennes.</strong> Chaque coordonnée de <span class="math inline">x_0</span> et de <span class="math inline">x_t</span> est de variance 1, et leur covariance vaut <span class="math inline">\sqrt{\bar\alpha_t}</span>⁠, donc <span class="math inline">\mathrm{Var}(x_0\mid x_t)=(1-\bar\alpha_t)I</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \tilde\beta_t+w_t^2(1-\bar\alpha_t)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\beta_t}{1-\bar\alpha_t}\big[(1-\bar\alpha_{t-1})+\bar\alpha_{t-1}\beta_t\big]</span></td>
+<td style="text-align: left;"><span class="math inline">\beta_t/(1-\bar\alpha_t)</span> en facteur</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\beta_t}{1-\bar\alpha_t}\big[1-\bar\alpha_{t-1}\alpha_t\big]</span></td>
+<td style="text-align: left;"><span class="math inline">\bar\alpha_{t-1}(1-\beta_t)=\bar\alpha_{t-1}\alpha_t</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\beta_t</span></td>
+<td style="text-align: left;"><span class="math inline">\bar\alpha_{t-1}\alpha_t=\bar\alpha_t</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Cas général.</strong> Soit une coordonnée de <span class="math inline">x_0</span>⁠, de variance <span class="math inline">\sigma_0^2\le1</span>⁠. La meilleure estimation <em>linéaire</em> à partir de <span class="math inline">x_t</span> commet l’erreur quadratique</p>
+<p><span class="math display">\frac{\sigma_0^2\,(1-\bar\alpha_t)}{\bar\alpha_t\sigma_0^2+(1-\bar\alpha_t)}\ \le\ 1-\bar\alpha_t</span></p>
+<p>car <span class="math inline">\sigma_0^2\le\bar\alpha_t\sigma_0^2+1-\bar\alpha_t</span> équivaut à <span class="math inline">\sigma_0^2\le1</span>⁠. L’espérance conditionnelle fait au moins aussi bien. La variance de <span class="math inline">x_0\mid x_t</span> est donc au plus <span class="math inline">1-\bar\alpha_t</span> en moyenne, et le calcul précédent donne la borne <span class="math inline">\beta_t</span>⁠.</p>
+<p><strong>En pratique.</strong> Le rapport <span class="math inline">\tilde\beta_t/\beta_t</span> vaut 0,45 à <span class="math inline">t=2</span>⁠, 0,85 à <span class="math inline">t=10</span> et 0,98 à <span class="math inline">t=100</span>&nbsp;: l’écart se concentre près de l’image. Il n’est pas sans effet. À mille timesteps sur CIFAR‑10, l’article de DDIM mesure une FID de 4,7 avec <span class="math inline">\tilde\beta_t</span> et de 3,2 avec <span class="math inline">\beta_t</span>⁠. <a href="https://arxiv.org/abs/2102.09672">Nichol et Dhariwal (2021)</a> apprennent une interpolation entre les deux, en échelle logarithmique, et obtiennent alors de bonnes images en une centaine de transitions.</p>
+</div></details>
+<details class="aparte" id="memorisation"><summary>
+<span>Pourquoi le modèle ne recopie pas les images d’entraînement</span>
+</summary><div class="corps">
+<p>Sur un jeu de données fini, <span class="math inline">\mathbb E[x_0\mid x_t]</span> est une moyenne des images d’entraînement, et la suivre exactement ne ferait que reproduire l’une d’elles. Un réseau ne génère des images nouvelles que parce qu’il s’écarte de cet optimum, en particulier par les contraintes de son architecture (<a href="https://arxiv.org/abs/2412.20292">Kamb et Ganguli, 2024</a>).</p>
+</div></details>
+<details class="aparte" id="ema"><summary>
+<span>Échantillonner avec une moyenne des poids&nbsp;: l’EMA</span>
+</summary><div class="corps">
+<p>Chaque gradient est calculé sur un batch, avec des timesteps et des bruits tirés au hasard&nbsp;: il est bruité, et les poids oscillent autour d’une bonne valeur au lieu de s’y arrêter. La qualité des images, et même leur teinte moyenne, varie donc d’un checkpoint à l’autre (<a href="https://arxiv.org/abs/2006.09011">Song et Ermon, 2020</a>). On maintient pour cela une moyenne exponentielle des poids (<em>exponential moving average</em>). On entraîne <span class="math inline">\theta</span>⁠, et on échantillonne avec <span class="math inline">\bar\theta</span>&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">\bar\theta\leftarrow m\,\bar\theta+(1-m)\,\theta,</span><span class="math display"> m=0{,}9999</span></p>
+</div>
+<p>La moyenne porte sur environ <span class="math inline">1/(1-m)=10\,000</span> itérations, ce qui atténue les oscillations. DDPM, DiT et Stable Diffusion échantillonnent ainsi. Le prix est une copie des poids en mémoire et un retard sur l’entraînement. Au début, <span class="math inline">\bar\theta</span> resterait proche des poids initiaux&nbsp;: on prend donc <span class="math inline">m=\min\big(0{,}9999,\ \tfrac{1+k}{10+k}\big)</span> à l’itération <span class="math inline">k</span>⁠. La mise à jour suit chaque <code>optimizer.step()</code>&nbsp;:</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/ema.py#L16-L21"><code>stable_diffusion/utils/ema.py</code> <span>lignes 16 à 21</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="va">self</span>.num_updates <span class="op">+=</span> <span class="dv">1</span></span>
+<span><span class="co"># m petit au début, sinon l'EMA reste longtemps collée aux poids de départ</span></span>
+<span>m <span class="op">=</span> <span class="bu">min</span>(<span class="va">self</span>.decay, (<span class="dv">1</span> <span class="op">+</span> <span class="va">self</span>.num_updates) <span class="op">/</span> (<span class="dv">10</span> <span class="op">+</span> <span class="va">self</span>.num_updates))</span>
+<span></span>
+<span><span class="cf">for</span> name, p <span class="kw">in</span> <span class="va">self</span>.model.named_parameters():</span>
+<span>    <span class="va">self</span>.shadow[name].lerp_(p, <span class="dv">1</span> <span class="op">-</span> m)</span></code></pre></div></div>
+</div></details>
+<details class="aparte" id="fid"><summary>
+<span>Évaluer un modèle&nbsp;: FID, CLIP score et préférences humaines</span>
+</summary><div class="corps">
+<p><strong>FID</strong> (<em>Fréchet inception distance</em>). On calcule les features d’un réseau Inception‑v3 pour les images réelles et pour les images générées. On résume chaque ensemble par sa moyenne <span class="math inline">\mu</span> et sa covariance <span class="math inline">\Sigma</span>⁠, puis on calcule</p>
+<p><span class="math display">\mathrm{FID}=\lVert\mu_1-\mu_2\rVert^2+\mathrm{Tr}\big(\Sigma_1+\Sigma_2-2(\Sigma_1\Sigma_2)^{1/2}\big)</span></p>
+<p>C’est le carré de la distance de Wasserstein <span class="math inline">W_2</span> entre deux gaussiennes de mêmes moments&nbsp;: plus elle est basse, plus les deux distributions sont proches. Elle a trois limites. Elle ne compare que les deux premiers moments. Son estimateur est biaisé vers le haut quand il y a peu d’images, d’où l’usage d’en générer 50&nbsp;000. Elle dépend enfin de features apprises pour classer ImageNet. Deux FID ne se comparent qu’à protocole identique.</p>
+<p><strong>CLIP score.</strong> C’est le cosinus entre l’embedding CLIP de l’image et celui du prompt (<a href="https://arxiv.org/abs/2104.08718">Hessel et al., 2021</a>). Il mesure la présence des objets demandés, mais mal <a href="controle.html#ce-que-clip-apporte">leurs relations</a>, et ne dit rien de la qualité visuelle.</p>
+<p><strong>Préférences humaines.</strong> Des évaluateurs choisissent la meilleure de deux images générées pour un même prompt. <a href="https://arxiv.org/abs/2306.09341">HPS v2</a> affine CLIP sur 798&nbsp;090 de ces choix, et retrouve la préférence humaine dans 83,3&nbsp;% des cas, contre 65,1&nbsp;% pour le CLIP d’origine.</p>
+</div></details>
+<details class="aparte" id="notations"><summary>
+<span>Notations de la page</span>
+</summary><div class="corps">
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Symbole</th>
+<th style="text-align: left;">Sens</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">x_0\in\mathbb R^d</span></td>
+<td style="text-align: left;">une image, de loi <span class="math inline">q(x_0)</span> inconnue</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">x_t</span>⁠, <span class="math inline">q_t</span></td>
+<td style="text-align: left;">l’état au timestep <span class="math inline">t</span>⁠, et sa densité</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">\varepsilon</span></td>
+<td style="text-align: left;">un bruit de loi <span class="math inline">\mathcal N(0,I)</span>⁠, indépendant de <span class="math inline">x_0</span> et de même forme</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">\beta_t</span>⁠, <span class="math inline">\alpha_t=1-\beta_t</span></td>
+<td style="text-align: left;">variance ajoutée par la transition <span class="math inline">t</span>⁠, et part de variance conservée</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">\bar\alpha_t=\prod_{i=1}^{t}\alpha_i</span></td>
+<td style="text-align: left;">part de variance provenant de <span class="math inline">x_0</span>⁠, avec <span class="math inline">\bar\alpha_0=1</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">q(\cdot)</span></td>
+<td style="text-align: left;">les lois du forward process, fixées</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><span class="math inline">p_\theta</span>⁠, <span class="math inline">\mu_\theta</span>⁠, <span class="math inline">\varepsilon_\theta</span></td>
+<td style="text-align: left;">le modèle, sa moyenne et le réseau, appris</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><span class="math inline">\tilde\mu_t</span>⁠, <span class="math inline">\tilde\beta_t</span></td>
+<td style="text-align: left;">moyenne et variance du posterior <span class="math inline">q(x_{t-1}\mid x_t,x_0)</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+</section>
+<section id="a-retenir" class="level2 retenir">
+<h2>À retenir</h2>
+<ul>
+<li><strong>Forward process</strong>&nbsp;: <span class="math inline">x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\varepsilon</span>⁠, un seul tirage pour tout timestep, parce que les variances de bruits gaussiens indépendants s’ajoutent.</li>
+<li><strong>Transition inverse</strong>&nbsp;: pour <span class="math inline">\beta_t</span> petit, elle est gaussienne à <span class="math inline">O(\beta_t)</span> près. On fixe sa variance et on apprend sa moyenne.</li>
+<li><strong>ELBO</strong>&nbsp;: une divergence par timestep, entre <span class="math inline">p_\theta(x_{t-1}\mid x_t)</span> et le posterior <span class="math inline">q(x_{t-1}\mid x_t,x_0)=\mathcal N(\tilde\mu_t,\tilde\beta_tI)</span>⁠, que l’on sait calculer.</li>
+<li><strong>Perte</strong>&nbsp;: à variances fixées, la divergence est un écart entre moyennes, donc une erreur sur <span class="math inline">\varepsilon</span>⁠. Sans pondération, <span class="math inline">\mathcal L_{simple}=\mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2</span>⁠.</li>
+<li><strong>Optimum</strong>&nbsp;: <span class="math inline">\varepsilon^\star(x_t,t)=\mathbb E[\varepsilon\mid x_t]</span>⁠, quelle que soit la pondération. La moyenne <span class="math inline">\mu_\theta</span> est alors celle de la transition inverse, <span class="math inline">\mathbb E[x_{t-1}\mid x_t]</span>⁠.</li>
+</ul>
+</section>
+<div class="suivant">
+<p>DDPM a un défaut&nbsp;: il évalue le réseau 1000 fois pour générer une seule image. <a href="echantillonner.html">La page suivante</a> montre comment descendre à quelques dizaines d’évaluations, sans réentraîner le réseau.</p>
+</div>
+<section id="sources" class="level2">
+<h2>Sources</h2>
+<ul>
+<li><a href="https://arxiv.org/abs/2006.11239">Ho, Jain et Abbeel, 2020</a>&nbsp;: DDPM. Les FID citées viennent des tableaux 1 et 2, le choix des <span class="math inline">\beta_t</span> de la section 4.</li>
+<li><a href="https://arxiv.org/abs/1503.03585">Sohl‑Dickstein et al., 2015</a>, l’article d’origine, et <a href="https://arxiv.org/abs/2102.09672">Nichol et Dhariwal, 2021</a>, pour le schedule en cosinus et la variance apprise.</li>
+<li><a href="https://lilianweng.github.io/posts/2021-07-11-diffusion-models/">What are diffusion models?</a>, de Lilian Weng, la même dérivation en plus dense.</li>
+</ul>
+</section>
+    <nav class="voisines" aria-label="Questions voisines">
+      
+      <a class="apres" href="echantillonner.html" rel="next"><span>Question 2</span><b>Comment réduire le nombre de pas ?</b></a>
+      <a class="vers-carte" href="index.html#carte=debruiter">Revoir ces idées sur la carte</a>
+    </nav>
+  </main>
+</div>
+<script type="module" src="assets/js/site.js" onerror="relancer(this.src)"></script>
+
+
+</body></html>

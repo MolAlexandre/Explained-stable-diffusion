@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="fr" data-ref="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le contrôle · Diffusion</title>
+<meta name="description" content="Un modèle conditionnel estime le score des images sachant une condition. La cross‑attention lui transmet un texte, la classifier‑free guidance renforce l’effet de la condition, et ControlNet ajoute une condition spatiale à un modèle gelé.">
+<meta property="og:description" content="Un modèle conditionnel estime le score des images sachant une condition. La cross‑attention lui transmet un texte, la classifier‑free guidance renforce l’effet de la condition, et ControlNet ajoute une condition spatiale à un modèle gelé.">
+<meta property="og:title" content="Le contrôle">
+<meta property="og:site_name" content="Diffusion">
+<meta name="theme-color" content="#edf1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#111714" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="assets/img/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/polices.css">
+<link rel="stylesheet" href="assets/css/palette.css">
+<link rel="stylesheet" href="assets/css/site.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/averia-serif-libre-400.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/literata.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/alegreya-sans-400.woff2">
+<link rel="stylesheet" href="assets/css/hauteurs.css">
+<link rel="modulepreload" href="assets/js/theme/page.js">
+<link rel="modulepreload" href="assets/js/theme/place.js">
+<link rel="modulepreload" href="assets/js/theme/preuve.js">
+<link rel="modulepreload" href="assets/js/theme/maths.js">
+<link rel="modulepreload" href="assets/js/theme/ponctuation.js">
+<link rel="modulepreload" href="assets/js/figures/index.js">
+<link rel="modulepreload" href="assets/js/figures/graphe.js">
+<link rel="modulepreload" href="assets/js/figures/monde.js">
+<link rel="modulepreload" href="assets/js/figures/forward.js">
+<link rel="modulepreload" href="assets/js/figures/controle.js">
+
+<script type="module" src="assets/js/bruit.js"></script>
+<link rel="modulepreload" href="assets/js/blocs.js">
+<script>function relancer(u,n){n=n||0;try{if(n>5||Date.now()-(sessionStorage.getItem("relance")||0)<3e4)return}catch(e){return}setTimeout(function(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;sessionStorage.setItem("relance",Date.now());location.reload()}).catch(function(){relancer(u,n+1)})},500*Math.pow(2,n))}</script>
+<script>(function(d){d.classList.add("js");try{var t=localStorage.getItem("theme");if(t)d.dataset.theme=t}catch(e){}})(document.documentElement)</script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script defer="" src="assets/katex/katex.min.js" onerror="relancer(this.src)"></script>
+<script>formulesBrutes=setTimeout(function(){document.documentElement.classList.add("brut")},9000)</script>
+</head>
+<body class="chapitre">
+<a class="saut" href="#contenu">Aller au contenu</a>
+<header class="entete">
+  <div class="barre">
+    <a class="marque" href="index.html" title="Retour à la carte">Diffusion</a>
+    <button type="button" class="ouvre-pages" popovertarget="pages"><i class="num">5</i>Contrôle</button>
+    <nav id="pages" popover="" aria-label="Les sept pages">
+      <a href="debruiter.html"><i class="num">1</i>DDPM</a>
+      <a href="echantillonner.html"><i class="num">2</i>Échantillonner</a>
+      <a href="reseau.html"><i class="num">3</i>Réseau</a>
+      <a href="latent.html"><i class="num">4</i>Latent</a>
+      <a href="controle.html" aria-current="page"><i class="num">5</i>Contrôle</a>
+      <a href="stable-diffusion.html"><i class="num">6</i>Stable Diffusion</a>
+      <a href="flots.html"><i class="num">7</i>Et depuis</a>
+    </nav>
+    <a class="depot" href="https://github.com/MolAlexandre/diffusion_models">Code</a>
+    <button type="button" class="theme" aria-label="Passer du clair au sombre"><svg viewbox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"></path></svg></button>
+  </div>
+</header>
+<noscript><p class="sans-js">Les schémas et les équations sont dessinés par JavaScript. Sans lui, tout le texte reste lisible et les équations s’affichent en LaTeX.</p></noscript>
+<div class="bandeau" aria-hidden="true"><canvas class="bruit" data-t="510" data-depuis="640" data-duree="1200" data-bande="" data-grain="1"></canvas><p class="niveau"><i>x<sub>t</sub></i>, <i>t</i> = <span data-bruit-t="">510</span></p></div>
+<div class="plan">
+  <aside class="repere">
+    <nav aria-label="Dans cette page">
+<ul>
+<li><a href="#attention-croisee"><span class="num">10</span><span>Cross-attention</span></a>
+<ul>
+<li><a href="#debruiteur-conditionnel"><span>Échantillonner une distribution conditionnelle</span></a></li>
+<li><a href="#qkv"><span>Q vient de l’image, K et V du texte</span></a></li>
+<li><a href="#racine-de-d"><span>Pourquoi diviser par <span class="math inline">\sqrt d</span></span></a></li>
+<li><a href="#le-bloc-transformer-du-unet-de-stable-diffusion"><span>Le bloc transformer du U‑Net de Stable Diffusion</span></a></li>
+<li><a href="#ce-que-clip-apporte"><span>Ce que CLIP apporte</span></a></li>
+</ul></li>
+<li><a href="#guidage"><span class="num">11</span><span>Classifier-free guidance</span></a>
+<ul>
+<li><a href="#renforcer"><span>Renforcer la condition</span></a></li>
+<li><a href="#classifieur-implicite"><span>Le classifieur implicite</span></a></li>
+<li><a href="#cfg-algorithme"><span>L’entraînement et l’échantillonnage</span></a></li>
+<li><a href="#leffet-de-w-fidélité-contre-diversité"><span>L’effet de <span class="math inline">w</span>&nbsp;: fidélité contre diversité</span></a></li>
+<li><a href="#negative-prompt"><span>Le negative prompt</span></a></li>
+<li><a href="#distribution-guidee"><span>Le CFG n’échantillonne pas la distribution guidée</span></a></li>
+</ul></li>
+<li><a href="#controlnet"><span class="num">12</span><span>ControlNet</span></a>
+<ul>
+<li><a href="#geler-le-modèle-copier-son-encodeur-et-son-bottleneck"><span>Geler le modèle, copier son encodeur et son bottleneck</span></a></li>
+<li><a href="#zero-convolutions"><span>Les zero convolutions</span></a></li>
+<li><a href="#lentraînement-et-la-génération"><span>L’entraînement et la génération</span></a></li>
+<li><a href="#lora"><span>Personnaliser un modèle&nbsp;: LoRA et les méthodes voisines</span></a></li>
+</ul></li>
+<li><a href="#a-retenir"><span>À retenir</span></a></li>
+<li><a href="#sources"><span>Sources</span></a></li>
+</ul>
+    </nav>
+    <button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button>
+  </aside>
+  <main id="contenu">
+    <header class="tete">
+      <h1>Comment conditionner la génération ?</h1>
+      <p class="chapeau">Un modèle conditionnel estime le score des images sachant une condition. La cross‑attention lui transmet un texte, la classifier‑free guidance renforce l’effet de la condition, et ControlNet ajoute une condition spatiale à un modèle gelé.</p>
+      <ul class="fiche">
+        <li><b>Mon code</b> <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/attention.py" title="stable_diffusion/utils/attention.py">attention.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/spatial_transformer.py" title="stable_diffusion/text2img/spatial_transformer.py">spatial_transformer.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py" title="stable_diffusion/text2img/text_to_image.py">text_to_image.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py" title="controlNet/controlnet.py">controlnet.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/lora.py" title="stable_diffusion/lora.py">lora.py</a></li>
+        <li><b>Papiers</b> <a href="https://arxiv.org/abs/2112.10752">Latent diffusion, 2021</a>, <a href="https://arxiv.org/abs/2207.12598">Classifier‑free guidance, 2022</a>, <a href="https://arxiv.org/abs/2302.05543">ControlNet, 2023</a></li>
+        <li class="etroit"><button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button></li>
+      </ul>
+      <nav class="idees" aria-label="Les idées de cette page">
+        <a href="#attention-croisee"><b class="num">10</b> Cross-attention</a>
+        <a href="#guidage"><b class="num">11</b> Guidance (CFG)</a>
+        <a href="#controlnet"><b class="num">12</b> ControlNet</a>
+      </nav>
+    </header>
+<section id="attention-croisee" class="level2" data-n="10" data-grand="1">
+<h2 data-n="10" data-grand="1"><span class="num">10</span> Cross-attention</h2>
+<div class="sous-titre seul"><p class="phrase">le texte, lu par chaque position de l’image</p></div>
+<figure class="fig wide" data-fig="croisee"><div class="cadre"></div>
+<figcaption>
+<p>La case jaune est la position <span class="math inline">i</span> des features&nbsp;: sa requête <span class="math inline">q_i</span>, comparée à la clé <span class="math inline">k_j</span> de chaque token, donne les poids <span class="math inline">A_{ij}</span>. Ces poids sont illustratifs&nbsp;: ils ne viennent pas d’un réseau entraîné.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> Un prompt est une séquence de tokens, sans correspondance spatiale avec l’image. Résumé en un seul vecteur, il apporterait la même information à toutes les positions.</li>
+<li><strong>L’idée.</strong> Chaque position de l’image calcule une requête, et chaque token une clé et une valeur. La position reçoit la moyenne des valeurs, pondérée par la similarité entre sa requête et les clés.</li>
+<li><strong>Ce qu’on y gagne.</strong> Chaque région de l’image lit les tokens qui la concernent, quelle que soit la longueur du prompt. Le coût est faible&nbsp;: 4&nbsp;% du calcul du U‑Net de Stable Diffusion 1.5.</li>
+</ul>
+</div>
+<section id="debruiteur-conditionnel" class="level3">
+<h3>Échantillonner une distribution conditionnelle</h3>
+<p>Un modèle conditionnel échantillonne <span class="math inline">q(x_0\mid c)</span>⁠, la distribution des images qui vérifient une condition <span class="math inline">c</span>&nbsp;: une classe, un texte, une carte de contours. On donne pour cela <span class="math inline">c</span> au réseau des pages précédentes, et on l’entraîne avec la même perte sur des couples (image, condition)&nbsp;:</p>
+<p><span class="math display">\mathbb E_{t,(x_0,c),\varepsilon}\,\lVert\varepsilon-\varepsilon_\theta(x_t,t,c)\rVert^2</span></p>
+<p>où <span class="math inline">x_t</span> est l’état bruité, image ou latent. À <span class="math inline">c</span> fixée, l’optimum est <span class="math inline">\mathbb E[\varepsilon\mid x_t,c]</span> (<a href="debruiter.html#esperance-conditionnelle">proposition 1.11</a>), c’est-à-dire le débruiteur optimal pour les données <span class="math inline">q(x_0\mid c)</span>⁠. Les samplers restent donc inchangés.</p>
+<p><strong>La condition compte surtout tant que le bruit est fort.</strong> Quand <span class="math inline">x_t</span> est presque un bruit pur, la meilleure estimation de l’image est la moyenne de toutes les images&nbsp;; avec la condition, c’est la moyenne de celles qui vérifient <span class="math inline">c</span>⁠. À faible bruit, <span class="math inline">x_t</span> détermine presque <span class="math inline">x_0</span>⁠, et les deux estimations se confondent.</p>
+<p>La forme de <span class="math inline">c</span> détermine sa représentation, et l’endroit où elle entre dans le réseau.</p>
+<figure class="schema wide" data-schema="conditionner"><div class="cadre"></div>
+<figcaption>
+<p>Addition au time embedding, concaténation à l’entrée ou cross-attention, selon la forme de la condition. Dans le premier cas, la multiplication (×) met l’embedding de la classe à zéro quand on veut une prédiction sans condition.</p>
+</figcaption>
+</figure>
+<ol type="1">
+<li><strong>Un vecteur global</strong>, comme une classe&nbsp;: son embedding a la dimension de <span class="math inline">t_{emb}</span> et s’y ajoute. Il atteint ainsi tous les ResNet blocks, et module toutes les positions de la même façon.</li>
+<li><strong>Une carte alignée avec l’image</strong>, comme un masque ou des contours&nbsp;: ramenée à la résolution de <span class="math inline">x_t</span> et réduite à quelques canaux par une convolution 1×1, elle est concaténée à <span class="math inline">x_t</span>⁠. Chaque position reçoit directement la condition qui la concerne, sans avoir à la chercher par attention. Seule la première convolution du U‑Net change de nombre de canaux d’entrée.</li>
+<li><strong>Une séquence</strong>, comme un texte&nbsp;: elle n’a ni longueur fixe, ni position dans l’image, et ne peut être ni ajoutée ni concaténée. Réduite à un vecteur moyen, elle donne des images nettement moins fidèles au texte (<a href="https://arxiv.org/abs/2205.11487">Saharia et al., 2022</a>). On utilise donc la cross-attention.</li>
+</ol>
+<details class="aparte"><summary>
+<span>Le code des deux premiers cas, et la représentation d’une condition absente</span>
+</summary><div class="corps">
+<p><strong>La classe.</strong> <code>context_mask</code> met son vecteur à zéro quand on veut une prédiction sans condition.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/conditional/u_net_cond.py#L94-L101"><code>stable_diffusion/conditional/u_net_cond.py</code> <span>lignes 94 à 101</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">if</span> <span class="va">self</span>.use_time:</span>
+<span>    t_emb <span class="op">=</span> <span class="va">self</span>.time_mlp(t)</span>
+<span>    <span class="cf">if</span> <span class="va">self</span>.class_emb <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span> <span class="kw">and</span> class_label <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span>        class_emb <span class="op">=</span> <span class="va">self</span>.class_emb(class_label)</span>
+<span>        <span class="co"># context_mask = 1 unconditional, 0: conditional</span></span>
+<span>        <span class="cf">if</span> context_mask <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span>            class_emb <span class="op">=</span> class_emb <span class="op">*</span> (<span class="dv">1</span> <span class="op">-</span> context_mask[:, <span class="va">None</span>].<span class="bu">float</span>())</span>
+<span>        t_emb <span class="op">=</span> t_emb <span class="op">+</span> class_emb</span></code></pre></div></div>
+<p><strong>L’image.</strong> La convolution 1×1 est sans biais&nbsp;: une carte de zéros donne exactement zéro, donc une condition absente.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/conditional/u_net_cond.py#L105-L108"><code>stable_diffusion/conditional/u_net_cond.py</code> <span>lignes 105 à 108</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">if</span> <span class="va">self</span>.img_cond:</span>
+<span>    crtl <span class="op">=</span> <span class="va">self</span>.img_conv_in(image_cond) <span class="co"># (B, K, H, W) → (B, N, H, W)</span></span>
+<span>    x <span class="op">=</span> torch.cat([crtl, x], dim<span class="op">=</span><span class="dv">1</span>) <span class="co"># (B, C+N, H, W)</span></span>
+<span>    x <span class="op">=</span> <span class="va">self</span>.init_conv_concat(x) <span class="co"># (B, channels[0], H, W)</span></span></code></pre></div></div>
+</div></details>
+<details class="aparte"><summary>
+<span>Un cas de condition alignée&nbsp;: l’inpainting, sans réentraînement puis avec</span>
+</summary><div class="corps">
+<p>L’inpainting complète une région d’une image. Sans réentraîner le modèle, on remplace à chaque pas la région connue par l’image d’origine, bruitée au niveau courant. Le masque <span class="math inline">m</span> vaut 1 dans la région à remplir&nbsp;:</p>
+<p><span class="math display">z_{t-1}=m\odot z_{t-1}^{\text{modèle}}+(1-m)\odot z_{t-1}^{\text{connu}}</span></p>
+<figure class="schema wide" data-schema="inpaint"><div class="cadre"></div>
+<figcaption>
+<p>À chaque pas, le modèle prédit un état pour toute l’image, puis la région connue est remplacée par l’image d’origine, bruitée au même niveau.</p>
+</figcaption>
+</figure>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L93-L99"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 93 à 99</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">for</span> t_val, t_prev_val <span class="kw">in</span> <span class="bu">zip</span>(timesteps[:<span class="op">-</span><span class="dv">1</span>], timesteps[<span class="dv">1</span>:]):</span>
+<span>    t <span class="op">=</span> torch.full((<span class="bu">len</span>(z),), t_val, device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    t_prev <span class="op">=</span> torch.full((<span class="bu">len</span>(z),), t_prev_val, device<span class="op">=</span><span class="va">self</span>.device, dtype<span class="op">=</span>torch.<span class="bu">long</span>)</span>
+<span>    pred_noise <span class="op">=</span> <span class="va">self</span>.guided_noise(z, t, cond, uncond, guidance_scale)</span>
+<span>    z <span class="op">=</span> <span class="va">self</span>.ddim.ddim_step(t, t_prev, z, pred_noise, eta, clip<span class="op">=</span><span class="va">False</span>)</span>
+<span>    <span class="cf">if</span> mask <span class="kw">is</span> <span class="kw">not</span> <span class="va">None</span>:</span>
+<span>        z <span class="op">=</span> mask <span class="op">*</span> z <span class="op">+</span> (<span class="dv">1</span> <span class="op">-</span> mask) <span class="op">*</span> <span class="va">self</span>.scheduler.q_sample(z0, t_prev)  <span class="co"># autour du trou, l'image d'origine</span></span></code></pre></div></div>
+<p>Le raccord entre les deux régions est souvent imparfait. La région connue est bruitée sans tenir compte de ce qui est généré à côté&nbsp;: chaque remplacement défait donc une partie de l’accord obtenu au pas précédent. <a href="https://arxiv.org/abs/2201.09865">RePaint</a> l’améliore en répétant plusieurs fois les mêmes timesteps, au prix d’autant d’évaluations. Un modèle entraîné pour cette tâche reçoit la région connue en entrée&nbsp;: on concatène au latent bruité celui de l’image masquée et le masque, soit 4 + 4 + 1 = 9 canaux pour Stable Diffusion.</p>
+</div></details>
+</section>
+<section id="qkv" class="level3">
+<h3>Q vient de l’image, K et V du texte</h3>
+<p>Un <em>text encoder</em> gelé transforme le prompt en <span class="math inline">L</span> vecteurs de dimension <span class="math inline">E</span>⁠, un par token. À une résolution donnée du U‑Net, les features sont <span class="math inline">HW</span> vecteurs de dimension <span class="math inline">C</span>⁠, un par position.</p>
+<div id="formule-attention" class="definition">
+<p><span class="enonce"><strong>Définition 5.1 (cross-attention).</strong></span> Soit <span class="math inline">h\in\mathbb R^{HW\times C}</span> les features de l’image et <span class="math inline">c\in\mathbb R^{L\times E}</span> celles du texte. Soit <span class="math inline">W_Q\in\mathbb R^{C\times d}</span> et <span class="math inline">W_K,W_V\in\mathbb R^{E\times d}</span> trois matrices apprises. On pose <span class="math inline">Q=h\,W_Q</span>⁠, <span class="math inline">K=c\,W_K</span> et <span class="math inline">V=c\,W_V</span>⁠. La cross-attention de <span class="math inline">h</span> vers <span class="math inline">c</span> est</p>
+<div class="cle">
+<p><span class="math display">A\,V\in\mathbb R^{HW\times d},</span><span class="math display"> A=\mathrm{softmax}\Big(\frac{QK^\top}{\sqrt d}\Big)\in\mathbb R^{HW\times L}</span></p>
+</div>
+<p>où le softmax s’applique à chaque ligne.</p>
+</div>
+<p>La formule se lit ligne par ligne. En notant <span class="math inline">q_i</span>⁠, <span class="math inline">k_j</span> et <span class="math inline">v_j</span> les lignes de <span class="math inline">Q</span>⁠, <span class="math inline">K</span> et <span class="math inline">V</span>⁠, la position <span class="math inline">i</span> reçoit <span class="math inline">\sum_jA_{ij}\,v_j</span>⁠. Les poids <span class="math inline">A_{ij}</span> sont positifs et de somme 1&nbsp;: c’est donc une moyenne des valeurs, dominée par les tokens dont la clé est la plus alignée avec <span class="math inline">q_i</span>⁠. Une dernière matrice la ramène à <span class="math inline">C</span> canaux, et le résultat s’ajoute à <span class="math inline">h</span>⁠. Il faut donc une sortie par position, c’est-à-dire des requêtes issues de l’image. Avec <span class="math inline">c=h</span>⁠, on retrouve la <a href="reseau.html#self-attention">self-attention</a>. Dans un modèle entraîné, les poids d’un token dessinent la région de l’objet qu’il nomme (<a href="https://arxiv.org/abs/2208.01626">Hertz et al., 2022</a>).</p>
+<p><strong>Le coût est linéaire en nombre de positions.</strong> Dans le premier étage du U‑Net de SD 1.5, <span class="math inline">HW=4096</span> et <span class="math inline">C=320</span>⁠, répartis en 8 têtes de dimension <span class="math inline">d=40</span>&nbsp;; le prompt a <span class="math inline">L=77</span> tokens de dimension <span class="math inline">E=768</span>⁠. Par tête, <span class="math inline">A</span> a 4096×77 coefficients, contre 4096×4096 pour une self-attention. De plus, <span class="math inline">K</span> et <span class="math inline">V</span> ne dépendent ni de <span class="math inline">t</span> ni de <span class="math inline">x_t</span>&nbsp;: on peut les calculer une seule fois par génération.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/attention.py#L26-L33"><code>stable_diffusion/utils/attention.py</code> <span>lignes 26 à 33</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> forward(<span class="va">self</span>, x: torch.Tensor, context: torch.Tensor <span class="op">|</span> <span class="va">None</span> <span class="op">=</span> <span class="va">None</span>):</span>
+<span>    context <span class="op">=</span> x <span class="cf">if</span> context <span class="kw">is</span> <span class="va">None</span> <span class="cf">else</span> context</span>
+<span>    q <span class="op">=</span> <span class="va">self</span>.split_heads(<span class="va">self</span>.to_q(x))          <span class="co"># (B, heads, N, d)</span></span>
+<span>    k <span class="op">=</span> <span class="va">self</span>.split_heads(<span class="va">self</span>.to_k(context))    <span class="co"># (B, heads, L, d)</span></span>
+<span>    v <span class="op">=</span> <span class="va">self</span>.split_heads(<span class="va">self</span>.to_v(context))    <span class="co"># (B, heads, L, d)</span></span>
+<span></span>
+<span>    y <span class="op">=</span> F.scaled_dot_product_attention(q, k, v, is_causal<span class="op">=</span><span class="va">self</span>.causal)  <span class="co"># la carte (N, L) n'est jamais stockée</span></span>
+<span>    <span class="cf">return</span> <span class="va">self</span>.to_out(y.transpose(<span class="dv">1</span>, <span class="dv">2</span>).flatten(<span class="dv">2</span>))  <span class="co"># (B, N, dim)</span></span></code></pre></div></div>
+</section>
+<section id="racine-de-d" class="level3">
+<h3>Pourquoi diviser par <span class="math inline">\sqrt d</span></h3>
+<p>On divise <span class="math inline">QK^\top</span> par <span class="math inline">\sqrt d</span> pour que la variance de ses coefficients reste voisine de 1, quelle que soit la dimension <span class="math inline">d</span>⁠.</p>
+<div id="variance-produit" class="proposition">
+<p><span class="enonce"><strong>Proposition 5.2 (variance du produit scalaire).</strong></span> Soit <span class="math inline">q,k\in\mathbb R^d</span> deux vecteurs indépendants, à composantes indépendantes, centrées et de variance 1. Alors <span class="math inline">q\cdot k</span> est centré, et <span class="math inline">\mathrm{Var}(q\cdot k)=d</span>⁠.</p>
+</div>
+<details class="preuve" id="preuve-variance-produit"><summary>
+<span>Démonstration de la proposition 5.2</span><span class="idee">Le produit scalaire est une somme de <span class="math inline">d</span> termes indépendants, chacun centré et de variance 1.</span>
+</summary><div class="corps">
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E[q_ik_i]</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E[q_i]\,\mathbb E[k_i]=0</span></td>
+<td style="text-align: left;"><span class="math inline">q_i</span> et <span class="math inline">k_i</span> sont indépendants et centrés</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathrm{Var}(q_ik_i)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E[q_i^2]\,\mathbb E[k_i^2]=1</span></td>
+<td style="text-align: left;">variances égales à 1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathrm{Var}(q\cdot k)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\sum_{i=1}^d\mathrm{Var}(q_ik_i)=d</span></td>
+<td style="text-align: left;">les <span class="math inline">d</span> termes sont indépendants</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>Sans la division, l’écart-type des produits scalaires est donc <span class="math inline">\sqrt d</span>⁠, et le softmax se rapproche d’un argmax quand <span class="math inline">d</span> augmente. Avec <span class="math inline">d=40</span> et 77 clés tirées au hasard, comme à l’initialisation, le plus grand poids vaut en moyenne 0,73, contre 0,10 après division. Or la dérivée du softmax, <span class="math inline">\mathrm{diag}(p)-pp^\top</span>⁠, tend vers zéro quand <span class="math inline">p</span> se concentre sur un token&nbsp;: plus <span class="math inline">d</span> serait grand, plus nombreuses seraient les positions qui ne reçoivent presque aucun gradient.</p>
+</section>
+<section id="le-bloc-transformer-du-unet-de-stable-diffusion" class="level3">
+<h3>Le bloc transformer du U‑Net de Stable Diffusion</h3>
+<figure class="schema wide" data-schema="spatialtr"><div class="cadre"></div>
+<figcaption>
+<p>Il est placé après un ResNet block. Les features <span class="math inline">C\times H\times W</span> sont dépliées en <span class="math inline">HW</span> tokens, traitées, puis remises en forme.</p>
+</figcaption>
+</figure>
+<p>La <strong>self-attention</strong> relie les positions de l’image entre elles, la <strong>cross-attention</strong> y ajoute l’information du texte, et le <strong>MLP</strong> transforme chaque position séparément. La projection de sortie est <a href="reseau.html#init-zero">initialisée à zéro</a>&nbsp;: au départ, le bloc est l’identité.</p>
+<details class="aparte"><summary>
+<span>Le code du bloc, et le passage d’une carte de features à une séquence</span>
+</summary><div class="corps">
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/spatial_transformer.py#L30-L34"><code>stable_diffusion/text2img/spatial_transformer.py</code> <span>lignes 30 à 34</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> forward(<span class="va">self</span>, x: torch.Tensor, context: torch.Tensor):</span>
+<span>    x <span class="op">=</span> x <span class="op">+</span> <span class="va">self</span>.self_attn(<span class="va">self</span>.norm1(x))               <span class="co"># les positions se parlent : cohérence de l'image</span></span>
+<span>    x <span class="op">=</span> x <span class="op">+</span> <span class="va">self</span>.cross_attn(<span class="va">self</span>.norm2(x), context)     <span class="co"># chaque position lit les mots qui la concernent</span></span>
+<span>    x <span class="op">=</span> x <span class="op">+</span> <span class="va">self</span>.mlp(<span class="va">self</span>.norm3(x))</span>
+<span>    <span class="cf">return</span> x</span></code></pre></div></div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/spatial_transformer.py#L49-L56"><code>stable_diffusion/text2img/spatial_transformer.py</code> <span>lignes 49 à 56</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> forward(<span class="va">self</span>, x: torch.Tensor, context: torch.Tensor):</span>
+<span>    B, C, H, W <span class="op">=</span> x.shape</span>
+<span>    h <span class="op">=</span> <span class="va">self</span>.norm(x).flatten(<span class="dv">2</span>).transpose(<span class="dv">1</span>, <span class="dv">2</span>)     <span class="co"># (B, C, H, W) -&gt; (B, H*W, C)</span></span>
+<span>    h <span class="op">=</span> <span class="va">self</span>.proj_in(h)</span>
+<span>    <span class="cf">for</span> block <span class="kw">in</span> <span class="va">self</span>.blocks:</span>
+<span>        h <span class="op">=</span> block(h, context)</span>
+<span>    h <span class="op">=</span> <span class="va">self</span>.proj_out(h)</span>
+<span>    <span class="cf">return</span> x <span class="op">+</span> h.transpose(<span class="dv">1</span>, <span class="dv">2</span>).reshape(B, C, H, W)</span></code></pre></div></div>
+</div></details>
+</section>
+<section id="ce-que-clip-apporte" class="level3">
+<h3>Ce que CLIP apporte</h3>
+<p>La condition ne contient que ce que le text encoder représente. Celui de SD 1.x est le transformer de texte de CLIP ViT‑L, qui rend toujours 77 tokens de dimension 768&nbsp;: un prompt plus court est complété, un prompt plus long est tronqué. CLIP est entraîné par une perte contrastive&nbsp;: dans un batch de <span class="math inline">N</span> couples (image, légende), il augmente la similarité des <span class="math inline">N</span> bons couples et réduit celle des <span class="math inline">N^2-N</span> autres. Ses embeddings de texte codent donc le contenu visuel que décrivent les mots. Un modèle de langue, entraîné sur des textes seuls, réussit moins bien les tests qui portent sur l’apparence des choses (<a href="https://arxiv.org/abs/2303.12513">Alper et al., 2023</a>).</p>
+<p><strong>Cette perte n’oblige pas à coder la syntaxe.</strong> Distinguer une légende parmi d’autres demande rarement l’ordre des mots, et les modèles de ce type se comportent souvent comme des <a href="https://arxiv.org/abs/2210.01936">sacs de mots</a>. Les relations entre objets et l’attribution des propriétés sont mal représentées&nbsp;: «&nbsp;un cube rouge sur une sphère bleue&nbsp;» peut donner un cube bleu. C’est pourquoi les modèles récents ajoutent à CLIP <a href="flots.html#t5">un encodeur issu d’un modèle de langue</a>.</p>
+<p>La cross-attention donne accès au texte, sans garantir que les images générées le suivent fidèlement&nbsp;: c’est le rôle de la guidance.</p>
+</section>
+</section>
+<section id="guidage" class="level2" data-n="11" data-grand="1">
+<h2 data-n="11" data-grand="1"><span class="num">11</span> Classifier-free guidance</h2>
+<div class="sous-titre seul"><p class="phrase">l’extrapolation entre deux prédictions</p></div>
+<figure class="fig wide" data-fig="extrapoler"><div class="cadre"></div>
+<figcaption>
+<p>Un même état bruité <span class="math inline">x_t</span>, en jaune, et deux prédictions du même réseau&nbsp;: sans la condition, <span class="math inline">\varepsilon_\varnothing</span>, et avec, <span class="math inline">\varepsilon_c</span>. Le CFG prolonge l’écart de la première à la seconde, ici jusqu’à <span class="math inline">w=3</span>. Les vecteurs sont à l’échelle&nbsp;: données en deux dimensions, débruiteur exact, rapport signal sur bruit de 1, état divisé par <span class="math inline">\sqrt{\bar\alpha_t}</span>.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> Les échantillons de la distribution conditionnelle apprise sont variés, mais souvent peu fidèles au prompt. Le réseau reçoit pourtant le prompt&nbsp;: il faut un moyen d’en renforcer l’influence.</li>
+<li><strong>L’idée.</strong> Entraîner un seul réseau avec et sans la condition. À la génération, extrapoler l’écart entre ses deux prédictions&nbsp;: <span class="math inline">\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)</span>⁠, avec <span class="math inline">w&gt;1</span>⁠.</li>
+<li><strong>Ce qu’on y gagne.</strong> Un paramètre, <span class="math inline">w</span>⁠, règle le compromis entre fidélité et diversité, sans classifieur auxiliaire. Le prix est une seconde évaluation du réseau à chaque pas et, pour <span class="math inline">w</span> grand, des couleurs saturées.</li>
+</ul>
+</div>
+<section id="renforcer" class="level3">
+<h3>Renforcer la condition</h3>
+<p>Même exact, un modèle conditionnel ne lie le texte à l’image qu’autant que les données le font, et les légendes du web décrivent souvent leur image de façon incomplète (<a href="https://arxiv.org/abs/2403.03206">Esser et al., 2024</a>). On renforce donc la condition, en multipliant par <span class="math inline">w&gt;1</span> le terme du <a href="echantillonner.html#score">score</a> qui en dépend. On note <span class="math inline">q_t(x)</span> la densité de <span class="math inline">x_t</span>⁠, <span class="math inline">q_t(x\mid c)</span> celle de <span class="math inline">x_t</span> quand <span class="math inline">x_0</span> est tirée de <span class="math inline">q(x_0\mid c)</span>⁠, et <span class="math inline">q_t(c\mid x)</span> la loi de <span class="math inline">c</span> sachant <span class="math inline">x_t=x</span>⁠, qui est un classifieur d’images bruitées. La formule de Bayes, <span class="math inline">q_t(x\mid c)\propto q_t(x)\,q_t(c\mid x)</span>⁠, sépare le score conditionnel en deux termes&nbsp;: le premier mène vers les images plausibles, le second vers celles que le classifieur attribue à <span class="math inline">c</span>⁠. On pondère le second&nbsp;:</p>
+<p><span class="math display">\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)</span></p>
+<p>C’est le score de la densité <span class="math inline">q_t(x)\,q_t(c\mid x)^w</span>⁠, à normalisation près. À <span class="math inline">w=7{,}5</span>⁠, une image à laquelle le classifieur donne une chance sur deux y est ainsi défavorisée d’un facteur <span class="math inline">2^{7,5}\approx180</span>⁠, par rapport à une image qu’il reconnaît avec certitude.</p>
+<p>Le débruiteur sans condition donne le premier terme. La <a href="https://arxiv.org/abs/2105.05233">classifier guidance</a> calcule le second avec un classifieur auxiliaire, qu’il faut entraîner sur des images bruitées à tous les niveaux. De plus, suivre son gradient peut augmenter <span class="math inline">q_t(c\mid x)</span> par des modifications imperceptibles, comme dans une attaque adverse.</p>
+</section>
+<section id="classifieur-implicite" class="level3">
+<h3>Le classifieur implicite</h3>
+<p>Le gradient manquant se déduit de deux prédictions du modèle de diffusion, sans aucun classifieur.</p>
+<div id="prop-classifieur" class="proposition">
+<p><span class="enonce"><strong>Proposition 5.3 (classifieur implicite).</strong></span> Soit <span class="math inline">\varepsilon_\varnothing(x)=\mathbb E[\varepsilon\mid x_t=x]</span> et <span class="math inline">\varepsilon_c(x)=\mathbb E[\varepsilon\mid x_t=x,\,c]</span> les prédictions optimales au timestep <span class="math inline">t</span>⁠, sans et avec la condition.</p>
+<ol type="i">
+<li><p>Alors <span class="math inline">\ \varepsilon_\varnothing-\varepsilon_c=\sqrt{1-\bar\alpha_t}\;\nabla\log q_t(c\mid x)</span>⁠.</p></li>
+<li><p>Pour tout <span class="math inline">w</span>⁠, le score <span class="math inline">\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)</span> est égal à <span class="math inline">-\tilde\varepsilon/\sqrt{1-\bar\alpha_t}</span>⁠, avec</p></li>
+</ol>
+<div class="cle">
+<p><span class="math display">\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)</span></p>
+</div>
+</div>
+<details class="preuve" id="preuve-classifieur" open=""><summary>
+<span>Démonstration de la proposition 5.3</span><span class="idee">La formule de Bayes écrit le gradient du classifieur comme une différence de deux scores, et chaque score est un bruit prédit, à un facteur près.</span>
+</summary><div class="corps">
+<p>La <a href="echantillonner.html#tweedie">formule de Tweedie</a>, appliquée aux données <span class="math inline">q(x_0)</span> puis aux données <span class="math inline">q(x_0\mid c)</span>⁠, donne</p>
+<p><span class="math display">\nabla\log q_t(x)=-\frac{\varepsilon_\varnothing}{\sqrt{1-\bar\alpha_t}},</span><span class="math display">\nabla\log q_t(x\mid c)=-\frac{\varepsilon_c}{\sqrt{1-\bar\alpha_t}}</span></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \log q_t(c\mid x)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log q_t(x\mid c)-\log q_t(x)+\log q(c)</span></td>
+<td style="text-align: left;">formule de Bayes</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \nabla\log q_t(c\mid x)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\nabla\log q_t(x\mid c)-\nabla\log q_t(x)</span></td>
+<td style="text-align: left;"><span class="math inline">q(c)</span> ne dépend pas de <span class="math inline">x</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{\varepsilon_\varnothing-\varepsilon_c}{\sqrt{1-\bar\alpha_t}}</span></td>
+<td style="text-align: left;">Tweedie&nbsp;: c’est (i)</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\dfrac{\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)}{\sqrt{1-\bar\alpha_t}}</span></td>
+<td style="text-align: left;">on reporte&nbsp;: c’est (ii)</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>Il suffit donc de remplacer <span class="math inline">\varepsilon_\theta</span> par <span class="math inline">\tilde\varepsilon</span> dans le sampler. La <em>guidance scale</em> <span class="math inline">w</span> règle l’influence de la condition&nbsp;: elle est ignorée à <span class="math inline">w=0</span>⁠, on retrouve le modèle conditionnel à <span class="math inline">w=1</span>⁠, et l’on extrapole au-delà pour <span class="math inline">w&gt;1</span>⁠. Stable Diffusion utilise couramment <span class="math inline">w=7{,}5</span>⁠.</p>
+</section>
+<section id="cfg-algorithme" class="level3">
+<h3>L’entraînement et l’échantillonnage</h3>
+<p>Un seul réseau apprend les deux prédictions. À l’entraînement, on remplace <span class="math inline">c</span> par une condition vide <span class="math inline">\varnothing</span> avec une probabilité de 0,1&nbsp;: la phrase vide pour un texte, un vecteur nul pour une classe. Comme <span class="math inline">\varnothing</span> accompagne alors des images quelconques, l’optimum est <span class="math inline">\varepsilon_\varnothing</span> quand l’entrée est <span class="math inline">\varnothing</span>⁠, et <span class="math inline">\varepsilon_c</span> quand elle est <span class="math inline">c</span>⁠. Une faible proportion suffit, car la prédiction sans condition ne demande qu’une petite part de la capacité du réseau&nbsp;: sur ImageNet, 0,1 et 0,2 se valent, et 0,5 donne de moins bons résultats. À la génération, on duplique l’état pour calculer les deux prédictions en un seul batch.</p>
+<figure class="schema wide" data-schema="cfg"><div class="cadre"></div>
+<figcaption>
+<p>L’état, ici un latent <span class="math inline">z_t</span>, est dupliqué. Le même réseau est évalué avec la condition et sans elle, puis les deux prédictions sont combinées.</p>
+</figcaption>
+</figure>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 8&nbsp;: échantillonnage guidé</strong></p>
+<ol type="1">
+<li><span class="math inline">x_{\tau_S}\sim\mathcal N(0,I)</span></li>
+<li><strong>pour</strong> <span class="math inline">t=\tau_S,\dots,\tau_1</span> <strong>faire</strong></li>
+<li><span class="dans"><span class="math inline">\varepsilon_c=\varepsilon_\theta(x_t,t,c)</span></span></li>
+<li><span class="dans"><span class="math inline">\varepsilon_\varnothing=\varepsilon_\theta(x_t,t,\varnothing)</span></span></li>
+<li><span class="dans"><span class="math inline">\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)</span></span></li>
+<li><span class="dans"><span class="math inline">x_r</span>&nbsp;: une transition du sampler, avec <span class="math inline">\tilde\varepsilon</span></span></li>
+<li><strong>fin pour</strong></li>
+<li><strong>renvoyer</strong> <span class="math inline">x_0</span></li>
+</ol>
+</div>
+</div>
+<div>
+<p>Les timesteps <span class="math inline">\tau_1&lt;\dots&lt;\tau_S</span> et la transition de <span class="math inline">t</span> au timestep suivant <span class="math inline">r</span> sont ceux du sampler choisi, par exemple <a href="echantillonner.html#sauter">DDIM</a>.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L77-L82"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 77 à 82</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> guided_noise(<span class="va">self</span>, z, t, cond: <span class="bu">dict</span>, uncond: <span class="bu">dict</span> <span class="op">|</span> <span class="va">None</span>, guidance_scale: <span class="bu">float</span>):</span>
+<span>    <span class="cf">if</span> uncond <span class="kw">is</span> <span class="va">None</span>:</span>
+<span>        <span class="cf">return</span> <span class="va">self</span>.model(z, t, <span class="op">**</span>cond)</span>
+<span>    both <span class="op">=</span> {k: torch.cat([cond[k], uncond[k]]) <span class="cf">for</span> k <span class="kw">in</span> cond}</span>
+<span>    eps_cond, eps_uncond <span class="op">=</span> <span class="va">self</span>.model(z.repeat(<span class="dv">2</span>, <span class="dv">1</span>, <span class="dv">1</span>, <span class="dv">1</span>), t.repeat(<span class="dv">2</span>), <span class="op">**</span>both).chunk(<span class="dv">2</span>)</span>
+<span>    <span class="cf">return</span> eps_uncond <span class="op">+</span> guidance_scale <span class="op">*</span> (eps_cond <span class="op">-</span> eps_uncond)</span></code></pre></div></div>
+</div>
+</div>
+</section>
+<section id="leffet-de-w-fidélité-contre-diversité" class="level3">
+<h3>L’effet de <span class="math inline">w</span>&nbsp;: fidélité contre diversité</h3>
+<figure class="fig wide" data-fig="guidage"><div class="cadre"></div>
+<figcaption>
+<p>Les deux classes de la figure précédente, avec un débruiteur exact. Chaque trait relie un point généré à <span class="math inline">w=1</span> au même point guidé. À <span class="math inline">w=10</span>, 14&nbsp;% sortent de la zone des vraies données.</p>
+</figcaption>
+</figure>
+<p>Augmenter <span class="math inline">w</span> éloigne les échantillons des régions où la condition est ambiguë, et réduit leur variété. Ho et Salimans le mesurent sur ImageNet 64×64. La <a href="debruiter.html#fid">FID</a> mesure l’écart à la distribution des données&nbsp;; l’Inception score augmente quand un classifieur reconnaît nettement une classe dans chaque image&nbsp;:</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;"><span class="math inline">w</span></th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">1,1</th>
+<th style="text-align: right;">1,5</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">5</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">FID ↓</td>
+<td style="text-align: right;">1,80</td>
+<td style="text-align: right;"><strong>1,55</strong></td>
+<td style="text-align: right;">5,74</td>
+<td style="text-align: right;">12,6</td>
+<td style="text-align: right;">26,2</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Inception score ↑</td>
+<td style="text-align: right;">53,7</td>
+<td style="text-align: right;">66,1</td>
+<td style="text-align: right;">119</td>
+<td style="text-align: right;">170</td>
+<td style="text-align: right;"><strong>260</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La FID est minimale pour une guidance très faible, puis se dégrade, alors que l’Inception score augmente toujours. Pour le texte, on accepte cette perte de diversité en échange du suivi du prompt. Quand <span class="math inline">w</span> est très grand, l’extrapolation porte l’image estimée hors de l’intervalle des pixels, et les couleurs saturent (<a href="https://arxiv.org/abs/2205.11487">Saharia et al., 2022</a>).</p>
+<p><strong>Une faible guidance corrige aussi les erreurs du réseau.</strong> Avec des prédictions exactes, la FID serait minimale à <span class="math inline">w=1</span>⁠, où l’on échantillonne <span class="math inline">q(x_0\mid c)</span>⁠. Or elle l’est à 1,1, car un réseau de capacité limitée étale la distribution qu’il apprend, et génère des images improbables. La prédiction sans condition, plus difficile et moins entraînée, l’étale davantage encore&nbsp;: s’en éloigner ramène vers les régions denses (<a href="https://arxiv.org/abs/2406.02507">Karras et al., 2024</a>).</p>
+</section>
+<section id="negative-prompt" class="level3">
+<h3>Le negative prompt</h3>
+<p>Exclure un contenu dans le prompt échoue souvent, car CLIP <a href="https://arxiv.org/abs/2501.09425">représente mal la négation</a>&nbsp;: «&nbsp;sans lunettes&nbsp;» contient «&nbsp;lunettes&nbsp;». Le CFG offre un autre moyen. Il éloigne la prédiction de <span class="math inline">\varepsilon_\varnothing</span>⁠, que l’on remplace par la prédiction <span class="math inline">\varepsilon_{neg}</span> obtenue avec un texte qui décrit ce que l’on veut éviter&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">\tilde\varepsilon=\varepsilon_{neg}+w\,(\varepsilon_c-\varepsilon_{neg})</span></p>
+</div>
+<p>À chaque timestep, c’est le score d’une densité proportionnelle à <span class="math inline">q_t(x\mid c)^{w}\big/q_t(x\mid neg)^{w-1}</span>⁠, élevée pour les images probables sachant le prompt et peu probables sachant le negative prompt. Le coût est inchangé, puisque la seconde évaluation avait déjà lieu.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/text2img/text_to_image.py#L88-L91"><code>stable_diffusion/text2img/text_to_image.py</code> <span>lignes 88 à 91</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>cond <span class="op">=</span> <span class="va">self</span>.encode_text(prompts, <span class="op">**</span>extra)</span>
+<span>uncond <span class="op">=</span> <span class="va">None</span></span>
+<span><span class="cf">if</span> guidance_scale <span class="op">!=</span> <span class="fl">1.0</span>:   <span class="co"># à w = 1 la prédiction sans condition disparaît, et le negative prompt avec</span></span>
+<span>    uncond <span class="op">=</span> <span class="va">self</span>.encode_text([negative_prompt] <span class="op">*</span> <span class="bu">len</span>(prompts), <span class="op">**</span>extra)</span></code></pre></div></div>
+</section>
+<section id="distribution-guidee" class="level3">
+<h3>Le CFG n’échantillonne pas la distribution guidée</h3>
+<p>Les images guidées ne suivent pas la distribution proportionnelle à <span class="math inline">q(x_0)\,q(c\mid x_0)^w</span>⁠, contrairement à ce qu’on lit souvent. Le score guidé est pourtant, à chaque timestep, celui d’une densité de cette forme.</p>
+<div id="prop-guidee" class="proposition">
+<p><span class="enonce"><strong>Proposition 5.4 (distribution guidée).</strong></span> Soit <span class="math inline">w&gt;1</span> et <span class="math inline">\tilde q_t(x)\propto q_t(x)\,q_t(c\mid x)^{w}</span>⁠, que l’on suppose intégrable.</p>
+<ol type="i">
+<li><p>À chaque timestep, le score guidé de la proposition 5.3 est celui de <span class="math inline">\tilde q_t</span>⁠.</p></li>
+<li><p>En général, <span class="math inline">\tilde q_t</span> n’est pas la marginale au timestep <span class="math inline">t</span> du forward process issu de <span class="math inline">\tilde q_0</span>⁠. Même avec des prédictions exactes et des pas infiniment petits, le sampler guidé n’échantillonne pas <span class="math inline">\tilde q_0</span>⁠.</p></li>
+</ol>
+</div>
+<details class="preuve" id="preuve-guidee"><summary>
+<span>Démonstration de la proposition 5.4</span><span class="idee">Le point (i) se lit sur le logarithme. Pour (ii), un exemple gaussien suffit&nbsp;: toutes les variances s’y calculent.</span>
+</summary><div class="corps">
+<p><strong>1. Le point (i).</strong> <span class="math inline">\nabla\log\tilde q_t(x)=\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)</span>⁠, car la constante de normalisation ne dépend pas de <span class="math inline">x</span>⁠. Par la formule de Bayes, on a aussi <span class="math inline">\tilde q_t(x)\propto q_t(x)^{1-w}\,q_t(x\mid c)^{w}</span>⁠.</p>
+<p><strong>2. Les <span class="math inline">\tilde q_t</span> ne sont pas des marginales.</strong> À normalisation près, le forward process issu de <span class="math inline">\tilde q_0</span> a pour densité, au timestep <span class="math inline">t</span>⁠,</p>
+<p><span class="math display">\begin{aligned}&amp;\int q(x\mid x_0)\,q(x_0)\,q(c\mid x_0)^w\,dx_0\\&amp;\quad=q_t(x)\;\mathbb E\big[q(c\mid x_0)^w\mid x_t=x\big]\end{aligned}</span></p>
+<p>car <span class="math inline">q(x\mid x_0)\,q(x_0)=q_t(x)\,q(x_0\mid x_t=x)</span>⁠. Or <span class="math inline">q_t(c\mid x)=\mathbb E[q(c\mid x_0)\mid x_t=x]</span>⁠, et <span class="math inline">\tilde q_t</span> élève cette espérance à la puissance <span class="math inline">w</span>⁠. Un exemple montre que les deux densités diffèrent. Prenons <span class="math inline">q(x_0)=\mathcal N(0,1)</span>⁠, <span class="math inline">q(x_0\mid c)=\mathcal N(m,\tfrac14)</span> et <span class="math inline">w=2</span>⁠. Un produit de puissances de gaussiennes est gaussien, et sa précision, l’inverse de la variance, est la somme des précisions multipliées par les exposants.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">précision de <span class="math inline">\displaystyle \tilde q_0</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =(1-2)\times1+2\times4=7</span></td>
+<td style="text-align: left;">variances <span class="math inline">1</span> et <span class="math inline">\tfrac14</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">variances à <span class="math inline">\displaystyle \bar\alpha_t=\tfrac12</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =1</span> et <span class="math inline">\displaystyle \tfrac12\cdot\tfrac14+\tfrac12=\tfrac58</span></td>
+<td style="text-align: left;"><span class="math inline">\bar\alpha_t\,\mathrm{Var}(x_0)+1-\bar\alpha_t</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">variance de <span class="math inline">\displaystyle \tilde q_t</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =1/\big(-1+2\cdot\tfrac85\big)=\tfrac5{11}\approx0{,}45</span></td>
+<td style="text-align: left;">même formule, au timestep <span class="math inline">t</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">variance de <span class="math inline">\displaystyle \tilde q_0</span> bruitée</td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tfrac12\cdot\tfrac17+\tfrac12=\tfrac47\approx0{,}57</span></td>
+<td style="text-align: left;">ce que donnerait le forward process</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>3. Ce que produit DDIM.</strong> Avec <span class="math inline">\bar x=x/\sqrt{\bar\alpha_t}</span> et <span class="math inline">\nu=\sqrt{(1-\bar\alpha_t)/\bar\alpha_t}</span>⁠, DDIM guidé suit l’<a href="echantillonner.html#prop-euler">équation</a> <span class="math inline">d\bar x/d\nu=\tilde\varepsilon</span>⁠. Pour des données gaussiennes de moyenne <span class="math inline">\mu</span> et de variance <span class="math inline">v</span>⁠, le bruit prédit est <span class="math inline">\nu\,(\bar x-\mu)/(v+\nu^2)</span>⁠. L’équation est donc affine, et l’écart <span class="math inline">\delta</span> entre deux trajectoires vérifie</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \dfrac{d\log\delta}{d\nu}</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\dfrac{\nu}{1+\nu^2}+\dfrac{2\,\nu}{\frac14+\nu^2}</span></td>
+<td style="text-align: left;"><span class="math inline">\tilde\varepsilon=(1-w)\,\varepsilon_\varnothing+w\,\varepsilon_c</span>⁠, les moyennes s’éliminent</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \delta(\nu)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =C\;\dfrac{\frac14+\nu^2}{\sqrt{1+\nu^2}}</span></td>
+<td style="text-align: left;">on intègre</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \delta(\nu)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle \sim C\,\nu</span> quand <span class="math inline">\displaystyle \nu\to\infty</span></td>
+<td style="text-align: left;">au départ, <span class="math inline">\bar x</span> est un bruit d’écart-type <span class="math inline">\nu</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \delta(0)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tfrac14\,C</span></td>
+<td style="text-align: left;">l’écart-type final est donc <span class="math inline">\tfrac14</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La variance obtenue est <span class="math inline">\tfrac1{16}\approx0{,}06</span>⁠, alors que celle de <span class="math inline">\tilde q_0</span> est <span class="math inline">\tfrac17\approx0{,}14</span>⁠.</p>
+<p><strong>4. Ce que produit DDPM.</strong> Avec <span class="math inline">u=\nu^2</span>⁠, et à la moyenne près, la <a href="echantillonner.html#prop-retours">reverse SDE</a> guidée s’écrit <span class="math inline">d\bar x=\kappa(u)\,\bar x\,du+d\bar w</span>⁠, où <span class="math inline">\kappa(u)=-\frac1{1+u}+\frac2{1/4+u}</span>&nbsp;: quand <span class="math inline">u</span> diminue de <span class="math inline">h</span>⁠, le bruit ajoute une variance <span class="math inline">h</span>⁠. La variance <span class="math inline">\mathcal V</span> de <span class="math inline">\bar x</span> vérifie donc <span class="math inline">\mathcal V'=2\,\kappa\,\mathcal V-1</span>⁠. La solution issue du bruit pur donne <span class="math inline">\mathcal V(0)=\frac1{4^4}\displaystyle\int_0^\infty\frac{(1+u)^2}{(\frac14+u)^4}\,du=\frac{28}{256}=\frac7{64}\approx0{,}11</span>⁠.</p>
+</div></details>
+<p><strong>Une puissance et une moyenne ne s’échangent pas.</strong> Un état bruité est compatible avec plusieurs images <span class="math inline">x_0</span>⁠, et la probabilité de <span class="math inline">c</span> y est une moyenne sur ces images&nbsp;: <span class="math inline">q_t(c\mid x)=\mathbb E[q(c\mid x_0)\mid x_t=x]</span>⁠. Le CFG élève cette moyenne à la puissance <span class="math inline">w</span>⁠, alors que bruiter <span class="math inline">\tilde q_0</span> donnerait la moyenne des puissances, <span class="math inline">\mathbb E[q(c\mid x_0)^w\mid x_t=x]</span>⁠. Les deux se rejoignent quand le bruit disparaît, puisque <span class="math inline">x_t</span> détermine alors <span class="math inline">x_0</span>⁠, mais diffèrent en général avant.</p>
+<p>Dans l’exemple gaussien de la démonstration, la variance est de 0,06 avec DDIM guidé et de 0,11 avec DDPM guidé, au lieu de 0,14 pour <span class="math inline">\tilde q_0</span>&nbsp;: les échantillons sont trop concentrés, et les deux samplers n’ont pas la même distribution. Le CFG est donc une heuristique efficace, sans garantie sur la distribution obtenue.</p>
+<details class="aparte"><summary>
+<span>Trois corrections du CFG, et une limite de plus</span>
+</summary><div class="corps">
+<ul>
+<li><strong>Ne guider que dans un <a href="https://arxiv.org/abs/2404.07724">intervalle de niveaux de bruit</a>.</strong> La guidance nuit à la diversité à fort bruit, et n’apporte presque rien à faible bruit. La FID passe ainsi de 1,81 à 1,40 sur ImageNet 512×512.</li>
+<li><strong>Remplacer la prédiction sans condition</strong> par celle d’une <a href="https://arxiv.org/abs/2406.02507">version affaiblie du modèle</a>, qui reçoit la même condition. On corrige alors les erreurs du réseau sans réduire la diversité.</li>
+<li><strong>Réduire la composante de la correction</strong> qui <a href="https://arxiv.org/abs/2410.02416">sature les couleurs</a>.</li>
+</ul>
+<p>Même le point (i) de la proposition 5.4 suppose des prédictions exactes. La sortie d’un réseau n’est pas contrainte d’être un gradient&nbsp;: <span class="math inline">\tilde\varepsilon</span> n’est en général le score d’aucune densité.</p>
+</div></details>
+<p>Le CFG renforce une condition que le modèle a apprise. En ajouter une nouvelle par <a href="#debruiteur-conditionnel">concaténation</a>, comme une carte de contours, change l’entrée du réseau et demande de le réentraîner. On veut au contraire partir d’un modèle texte-image déjà entraîné, sans le dégrader.</p>
+</section>
+</section>
+<section id="controlnet" class="level2" data-n="12" data-grand="1">
+<h2 data-n="12" data-grand="1"><span class="num">12</span> ControlNet</h2>
+<div class="sous-titre seul"><p class="phrase">une condition spatiale pour un modèle gelé</p></div>
+<figure class="fig wide" data-fig="greffe"><div class="cadre"></div>
+<figcaption>
+<p>ControlNet, réduit à un seul bloc. Le bloc hachuré garde ses poids gelés <span class="math inline">\Theta</span>&nbsp;; sa copie, de poids <span class="math inline">\Theta_c</span>, reçoit aussi la condition <span class="math inline">c</span>, ici des contours. Une fois entraînées, les zero convolutions <span class="math inline">Z_1</span> et <span class="math inline">Z_2</span> laissent passer la condition, et l’image générée suit les contours.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> Un texte décrit mal une géométrie&nbsp;: contours, pose, profondeur. Affiner tout le modèle sur un petit jeu de paires (condition, image) l’expose au surapprentissage et efface une partie de ce qu’il a appris.</li>
+<li><strong>L’idée.</strong> Geler le modèle et entraîner une copie de son encodeur et de son bottleneck, qui reçoit la condition. Ses sorties s’ajoutent à celles du modèle gelé à travers des zero convolutions, initialisées à zéro.</li>
+<li><strong>Ce qu’on y gagne.</strong> Au départ, le réseau complet est exactement le modèle d’origine&nbsp;: l’entraînement ne commence pas par le dégrader. Le prix est un second encodeur, évalué à chaque pas.</li>
+</ul>
+</div>
+<section id="geler-le-modèle-copier-son-encodeur-et-son-bottleneck" class="level3">
+<h3>Geler le modèle, copier son encodeur et son bottleneck</h3>
+<p>ControlNet gèle les poids <span class="math inline">\Theta</span> d’un modèle texte-image et entraîne une copie de ses blocs, de poids <span class="math inline">\Theta_c</span>⁠, qui reçoit une condition spatiale <span class="math inline">c</span>⁠, par exemple la carte des contours d’une image. Pour un bloc <span class="math inline">F</span> d’entrée <span class="math inline">x</span>⁠, la nouvelle sortie est</p>
+<div class="cle">
+<p><span class="math display">y_c=F(x;\Theta)+Z_2\Big(F\big(x+Z_1(c);\ \Theta_c\big)\Big)</span></p>
+</div>
+<p>où <span class="math inline">Z_1</span> et <span class="math inline">Z_2</span> sont des <strong>zero convolutions</strong>&nbsp;: des convolutions 1×1 dont les poids et le biais sont initialisés à zéro.</p>
+<figure class="schema wide" data-schema="controlnet"><div class="cadre"></div>
+<figcaption>
+<p>En haut, le U‑Net gelé de mon repo, 7,68 millions de paramètres. En bas, la branche entraînée, 5,92 millions, dont 5,34 pour la copie de l’encodeur et du bottleneck.</p>
+</figcaption>
+</figure>
+<p><strong>Dans le U‑Net complet, la condition n’entre qu’une fois.</strong> Un petit réseau convolutif, l’encodeur de condition, entraîné avec la copie, la réduit à la résolution du latent, et <span class="math inline">Z_1</span> l’ajoute après la première convolution de la copie. La copie reçoit aussi <span class="math inline">t</span> et, dans Stable Diffusion, le texte. Ses sorties ne s’ajoutent qu’aux skip connections et au bottleneck&nbsp;: l’encodeur gelé calcule donc les mêmes features qu’avant.</p>
+<p>Trois choix définissent cette architecture.</p>
+<ul>
+<li><strong>Le modèle est gelé</strong>, car l’affiner sur peu d’exemples le dégraderait&nbsp;: les plus grands jeux de données annotés pour une condition, comme la pose, comptent environ cent mille images, contre cinq milliards pour LAION‑5B, d’où viennent celles de Stable Diffusion.</li>
+<li><strong>La branche est une copie</strong>, car interpréter une condition demande un réseau profond, et l’encodeur extrait déjà des features d’images bruitées. Avec une simple convolution par bloc, la condition n’est plus suivie quand le texte est absent.</li>
+<li><strong>Le décodeur n’est pas copié</strong>, car il reçoit la condition par les skip connections, à toutes les résolutions. Dans Stable Diffusion, la copie a 13 sorties&nbsp;: une par skip connection, et une pour le bottleneck.</li>
+</ul>
+</section>
+<section id="zero-convolutions" class="level3">
+<h3>Les zero convolutions</h3>
+<p>À l’initialisation, <span class="math inline">Z_1(c)=0</span> et <span class="math inline">Z_2(\cdot)=0</span>⁠, donc <span class="math inline">y_c=F(x;\Theta)</span>⁠. Des poids aléatoires ajouteraient au contraire du bruit aux features du modèle gelé, et les premiers gradients, qui serviraient à le compenser, dégraderaient les poids préentraînés de la copie. Une couche nulle ne transmet aucun gradient à son entrée, mais ce blocage ne dure qu’un pas.</p>
+<div id="prop-zero" class="proposition">
+<p><span class="enonce"><strong>Proposition 5.5 (l’apprentissage d’une zero convolution).</strong></span> Soit <span class="math inline">y=y_0+Wh+b</span> la sortie en une position, où <span class="math inline">y_0</span> vient du modèle gelé et <span class="math inline">h\ne0</span> de la copie. On part de <span class="math inline">W=0</span> et <span class="math inline">b=0</span>⁠, et l’on minimise une perte <span class="math inline">\mathcal L</span> par descente de gradient, avec un taux d’apprentissage <span class="math inline">\eta&gt;0</span>⁠. On note <span class="math inline">g</span> et <span class="math inline">g'</span> les gradients <span class="math inline">\partial\mathcal L/\partial y</span> aux deux premiers pas, avec <span class="math inline">g\ne0</span>⁠.</p>
+<ol type="i">
+<li><p>Au premier pas, <span class="math inline">W</span> et <span class="math inline">b</span> reçoivent un gradient non nul, et la copie un gradient nul.</p></li>
+<li><p>Au deuxième pas, la copie reçoit le gradient <span class="math inline">-\eta\,(g^\top g')\,h</span>⁠, non nul dès que <span class="math inline">g^\top g'\ne0</span>⁠.</p></li>
+</ol>
+</div>
+<details class="preuve" id="preuve-zero" open=""><summary>
+<span>Démonstration de la proposition 5.5</span><span class="idee">Le gradient d’une couche linéaire par rapport à ses poids dépend de son entrée, pas de ses poids. Seul le gradient transmis à l’entrée est multiplié par <span class="math inline">W</span>⁠.</span>
+</summary><div class="corps">
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \partial\mathcal L/\partial W</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =g\,h^\top\ne0</span></td>
+<td style="text-align: left;">dépend de l’entrée <span class="math inline">h</span>⁠, pas de <span class="math inline">W</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \partial\mathcal L/\partial b</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =g\ne0</span></td>
+<td style="text-align: left;">de même</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \partial\mathcal L/\partial h</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =W^\top g=0</span></td>
+<td style="text-align: left;">la copie ne reçoit rien&nbsp;: c’est (i)</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle W</span> après un pas</td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\eta\,g\,h^\top</span></td>
+<td style="text-align: left;">descente de gradient depuis <span class="math inline">W=0</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \partial\mathcal L/\partial h</span> au pas 2</td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =W^\top g'=-\eta\,(g^\top g')\,h</span></td>
+<td style="text-align: left;"><span class="math inline">W^\top=-\eta\,h\,g^\top</span>&nbsp;: c’est (ii)</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>L’hypothèse <span class="math inline">h\ne0</span> est vérifiée, car la copie reçoit <span class="math inline">x</span> même quand <span class="math inline">Z_1(c)=0</span>⁠. La condition entre donc dans le calcul par étapes&nbsp;: <span class="math inline">Z_2</span> apprend au premier pas, la copie et <span class="math inline">Z_1</span> au deuxième, et l’encodeur de condition, placé avant <span class="math inline">Z_1</span>⁠, au troisième.</p>
+</section>
+<section id="lentraînement-et-la-génération" class="level3">
+<h3>L’entraînement et la génération</h3>
+<p>La perte est celle de la diffusion, sur des triplets (image, texte, condition). La condition se calcule automatiquement à partir de l’image, par exemple par un filtre de Canny.</p>
+<ul>
+<li><strong>Le texte est effacé dans 50&nbsp;% des exemples</strong>, pour que la copie apprenne à interpréter la condition sans lui.</li>
+<li><strong>La convergence est soudaine.</strong> Les images restent bonnes pendant tout l’entraînement, mais ignorent la condition pendant des milliers d’itérations, puis la suivent brusquement, en général avant la 10&nbsp;000ᵉ.</li>
+<li><strong>Le coût reste modéré</strong>, car l’encodeur gelé ne demande pas de gradient&nbsp;: une itération prend 34&nbsp;% de temps et 23&nbsp;% de mémoire de plus que l’affinage du modèle seul.</li>
+<li><strong>L’intensité est réglable à la génération.</strong> Les sorties de la copie sont multipliées par <code>control_scale</code>&nbsp;: à 0, on retrouve le modèle de base.</li>
+</ul>
+<details class="aparte"><summary>
+<span>Les ablations de l’article, et le CFG avec un ControlNet</span>
+</summary><div class="corps">
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Version</th>
+<th style="text-align: left;">Résultat, à partir d’un même croquis</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><strong>Copie et zero convolutions</strong></td>
+<td style="text-align: left;">suit le croquis, même sans texte</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Convolutions à initialisation gaussienne</td>
+<td style="text-align: left;">la copie préentraînée est dégradée pendant l’entraînement&nbsp;; le résultat rejoint celui de la ligne suivante</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Une seule convolution par bloc au lieu de la copie (<em>ControlNet‑lite</em>)</td>
+<td style="text-align: left;">n’interprète pas le croquis si le texte est absent ou insuffisant</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Avec le CFG</strong>, on peut donner la condition spatiale aux deux évaluations. La guidance n’amplifie alors que le texte&nbsp;; sans prompt, elle n’a plus d’effet.</p>
+</div></details>
+<details class="aparte"><summary>
+<span>Le code&nbsp;: copier, encoder la condition, injecter</span>
+</summary><div class="corps">
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py#L7-L11"><code>controlNet/controlnet.py</code> <span>lignes 7 à 11</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> make_zero_conv(channels):</span>
+<span>    conv <span class="op">=</span> nn.Conv2d(channels, channels, kernel_size <span class="op">=</span> <span class="dv">1</span>)</span>
+<span>    nn.init.zeros_(conv.weight)</span>
+<span>    nn.init.zeros_(conv.bias)</span>
+<span>    <span class="cf">return</span> conv</span></code></pre></div></div>
+<p><strong>La copie.</strong> <code>copy.deepcopy</code> d’un bloc gelé donne un bloc gelé&nbsp;: il faut rétablir <code>requires_grad</code>. Sans cette ligne, 90&nbsp;% des paramètres de la branche n’apprennent pas, la perte baisse quand même un peu, et aucune erreur ne le signale. Un <code>detach()</code> sur une sortie de la copie aurait le même effet&nbsp;: seule sa zero convolution apprendrait.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py#L28-L38"><code>controlNet/controlnet.py</code> <span>lignes 28 à 38</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">for</span> p <span class="kw">in</span> <span class="va">self</span>.freezed_unet.parameters():</span>
+<span>    p.requires_grad_(<span class="va">False</span>)</span>
+<span></span>
+<span><span class="va">self</span>.cnet_init_conv <span class="op">=</span> copy.deepcopy(<span class="va">self</span>.freezed_unet.init_conv)</span>
+<span><span class="va">self</span>.cnet_time_mlp <span class="op">=</span> copy.deepcopy(<span class="va">self</span>.freezed_unet.time_mlp)</span>
+<span><span class="va">self</span>.cnet_downs <span class="op">=</span> copy.deepcopy(<span class="va">self</span>.freezed_unet.downs)</span>
+<span><span class="va">self</span>.cnet_bottleneck <span class="op">=</span> copy.deepcopy(<span class="va">self</span>.freezed_unet.bottleneck)</span>
+<span></span>
+<span><span class="co"># deepcopy recopie aussi requires_grad=False : on dégèle la copie, sinon elle n'apprend jamais</span></span>
+<span><span class="cf">for</span> m <span class="kw">in</span> (<span class="va">self</span>.cnet_init_conv, <span class="va">self</span>.cnet_time_mlp, <span class="va">self</span>.cnet_downs, <span class="va">self</span>.cnet_bottleneck):</span>
+<span>    m.requires_grad_(<span class="va">True</span>)</span></code></pre></div></div>
+<p><strong>L’encodeur de condition.</strong> <code>down_sample_factor</code> ajoute des convolutions de pas 2, pour passer des pixels au latent.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py#L40-L62"><code>controlNet/controlnet.py</code> <span>lignes 40 à 62</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># Hint encoder</span></span>
+<span>base_ch <span class="op">=</span> <span class="dv">16</span></span>
+<span>factor <span class="op">=</span> down_sample_factor</span>
+<span>hint_layers <span class="op">=</span> [nn.Sequential(</span>
+<span>    nn.Conv2d(cnet_in_ch, <span class="dv">16</span>, kernel_size <span class="op">=</span> <span class="dv">3</span>, padding <span class="op">=</span> <span class="dv">1</span>),</span>
+<span>    nn.SiLU()</span>
+<span>)]</span>
+<span><span class="cf">while</span> factor <span class="op">&gt;</span> <span class="dv">1</span>:</span>
+<span>    hint_layers.append(nn.Sequential(</span>
+<span>        nn.Conv2d(base_ch, base_ch<span class="op">*</span><span class="dv">2</span>, kernel_size<span class="op">=</span><span class="dv">3</span>, padding<span class="op">=</span><span class="dv">1</span>, stride<span class="op">=</span><span class="dv">2</span>),</span>
+<span>        nn.SiLU(),</span>
+<span>        nn.Conv2d(base_ch<span class="op">*</span><span class="dv">2</span>, base_ch<span class="op">*</span><span class="dv">2</span>, kernel_size<span class="op">=</span><span class="dv">3</span>,padding<span class="op">=</span><span class="dv">1</span>),</span>
+<span>    ))</span>
+<span>    base_ch<span class="op">*=</span> <span class="dv">2</span></span>
+<span>    factor<span class="op">//=</span> <span class="dv">2</span></span>
+<span></span>
+<span>model_ch <span class="op">=</span> <span class="va">self</span>.freezed_unet.init_conv.out_channels</span>
+<span>hint_layers.append(nn.Sequential(</span>
+<span>    nn.Conv2d(base_ch, model_ch, kernel_size <span class="op">=</span> <span class="dv">3</span>, padding <span class="op">=</span> <span class="dv">1</span>),</span>
+<span>    nn.SiLU(),</span>
+<span>    make_zero_conv(model_ch)</span>
+<span>))</span>
+<span><span class="va">self</span>.hint_encoder <span class="op">=</span> nn.Sequential(<span class="op">*</span>hint_layers)</span></code></pre></div></div>
+<p><strong>L’injection.</strong> Dans mon code, le bottleneck reçoit deux sorties, après l’attention et après le second ResNet block. L’implémentation officielle n’en injecte qu’une, après le bloc entier.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py#L94-L101"><code>controlNet/controlnet.py</code> <span>lignes 94 à 101</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># Copie ControlNet : descente complète</span></span>
+<span>t_emb_cnet <span class="op">=</span> <span class="va">self</span>.cnet_time_mlp(t)</span>
+<span>x_cnet <span class="op">=</span> <span class="va">self</span>.cnet_init_conv(x) <span class="op">+</span> hint_feat</span>
+<span></span>
+<span>skips_cnet <span class="op">=</span> []</span>
+<span><span class="cf">for</span> down, zc <span class="kw">in</span> <span class="bu">zip</span>(<span class="va">self</span>.cnet_downs, <span class="va">self</span>.zero_convs_down):</span>
+<span>    x_cnet, skip <span class="op">=</span> down(x_cnet, t_emb_cnet)</span>
+<span>    skips_cnet.append(zc(skip))</span></code></pre></div></div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/controlNet/controlnet.py#L119-L124"><code>controlNet/controlnet.py</code> <span>lignes 119 à 124</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># Bottleneck avec injections</span></span>
+<span>x <span class="op">=</span> <span class="va">self</span>.freezed_unet.bottleneck.resnet_1(x, t_emb)</span>
+<span>x <span class="op">=</span> <span class="va">self</span>.freezed_unet.bottleneck.attn(x)</span>
+<span>x <span class="op">=</span> x <span class="op">+</span> control_scale <span class="op">*</span> skips_cnet_mid_1</span>
+<span>x <span class="op">=</span> <span class="va">self</span>.freezed_unet.bottleneck.resnet_2(x, t_emb)</span>
+<span>x <span class="op">=</span> x <span class="op">+</span> control_scale <span class="op">*</span> skips_cnet_mid_2</span></code></pre></div></div>
+</div></details>
+</section>
+<section id="lora" class="level3">
+<h3>Personnaliser un modèle&nbsp;: LoRA et les méthodes voisines</h3>
+<p>ControlNet impose une géométrie, pas un sujet précis, comme un chat particulier qu’aucun texte ne décrit assez. Il faut pour cela adapter les poids du modèle à quelques images. <strong>LoRA</strong> (<em>low-rank adaptation</em>) gèle chaque matrice de poids <span class="math inline">W\in\mathbb R^{m\times n}</span> et apprend une correction de rang <span class="math inline">r</span>&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">W'=W+BA,</span><span class="math display"> B\in\mathbb R^{m\times r},\quad A\in\mathbb R^{r\times n},\quad r\ll\min(m,n)</span></p>
+</div>
+<p>L’hypothèse est qu’une telle adaptation ne modifie <span class="math inline">W</span> que dans quelques directions. Pour une projection de 320 vers 320 et <span class="math inline">r=8</span>⁠, on apprend 5&nbsp;120 paramètres au lieu de 102&nbsp;400. <span class="math inline">B</span> est initialisée à zéro et <span class="math inline">A</span> aléatoirement&nbsp;: le modèle de départ est inchangé. Avec <span class="math inline">G=\partial\mathcal L/\partial W'</span>⁠, on a <span class="math inline">\partial\mathcal L/\partial B=GA^\top</span> et <span class="math inline">\partial\mathcal L/\partial A=B^\top G</span>&nbsp;: <span class="math inline">B</span> apprend au premier pas et <span class="math inline">A</span> au deuxième, alors que deux matrices nulles n’apprendraient jamais. Après l’entraînement, on ajoute <span class="math inline">BA</span> à <span class="math inline">W</span>&nbsp;: la génération ne coûte rien de plus. Dans le code, <code>scale</code> multiplie <span class="math inline">BA</span> et règle l’intensité de la correction.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/lora.py#L10-L19"><code>stable_diffusion/lora.py</code> <span>lignes 10 à 19</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, base: nn.Linear, rank: <span class="bu">int</span> <span class="op">=</span> <span class="dv">4</span>, scale: <span class="bu">float</span> <span class="op">=</span> <span class="fl">1.0</span>):</span>
+<span>    <span class="bu">super</span>().<span class="fu">__init__</span>()</span>
+<span>    <span class="va">self</span>.base <span class="op">=</span> base</span>
+<span>    <span class="va">self</span>.scale <span class="op">=</span> scale</span>
+<span>    kw <span class="op">=</span> <span class="bu">dict</span>(device<span class="op">=</span>base.weight.device, dtype<span class="op">=</span>base.weight.dtype)</span>
+<span>    <span class="va">self</span>.A <span class="op">=</span> nn.Parameter(torch.randn(rank, base.in_features, <span class="op">**</span>kw) <span class="op">/</span> rank)</span>
+<span>    <span class="va">self</span>.B <span class="op">=</span> nn.Parameter(torch.zeros(base.out_features, rank, <span class="op">**</span>kw))   <span class="co"># B à zéro : au premier pas, rien ne change</span></span>
+<span></span>
+<span><span class="kw">def</span> forward(<span class="va">self</span>, x: torch.Tensor):</span>
+<span>    <span class="cf">return</span> <span class="va">self</span>.base(x) <span class="op">+</span> <span class="va">self</span>.scale <span class="op">*</span> F.linear(F.linear(x, <span class="va">self</span>.A), <span class="va">self</span>.B)</span></code></pre></div></div>
+<details class="aparte"><summary>
+<span>LoRA, Textual Inversion, DreamBooth et IP‑Adapter comparés</span>
+</summary><div class="corps">
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Méthode</th>
+<th style="text-align: left;">Ce qui est appris</th>
+<th style="text-align: left;">Images</th>
+<th style="text-align: right;">Paramètres appris, SD 1.5</th>
+<th style="text-align: left;">Usage</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><a href="https://arxiv.org/abs/2208.01618"><strong>Textual Inversion</strong></a></td>
+<td style="text-align: left;">l’embedding d’un nouveau mot</td>
+<td style="text-align: left;">3 à 5</td>
+<td style="text-align: right;">768</td>
+<td style="text-align: left;">un style ou un concept&nbsp;; les formes précises sont mal reproduites</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="https://arxiv.org/abs/2106.09685"><strong>LoRA</strong></a></td>
+<td style="text-align: left;">une correction de rang <span class="math inline">r</span> des projections d’attention</td>
+<td style="text-align: left;">quelques-unes pour un sujet, plus pour un style</td>
+<td style="text-align: right;">0,8 M (⁠<span class="math inline">r=4</span>⁠)</td>
+<td style="text-align: left;">le choix courant&nbsp;: un petit fichier, et plusieurs LoRA se combinent</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><a href="https://arxiv.org/abs/2208.12242"><strong>DreamBooth</strong></a></td>
+<td style="text-align: left;">tout le U‑Net, le sujet étant désigné par un mot rare</td>
+<td style="text-align: left;">3 à 5</td>
+<td style="text-align: right;">860 M</td>
+<td style="text-align: left;">la meilleure fidélité à un sujet</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><a href="https://arxiv.org/abs/2308.06721"><strong>IP‑Adapter</strong></a></td>
+<td style="text-align: left;">une cross-attention supplémentaire, vers une image</td>
+<td style="text-align: left;">1, à la génération</td>
+<td style="text-align: right;">22 M, une fois pour toutes</td>
+<td style="text-align: left;">reprendre l’aspect d’une image sans entraînement</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>DreamBooth.</strong> Le modèle est affiné sur «&nbsp;une photo d’un [V] chien&nbsp;», où [V] est un mot rare. Sans précaution, le mot «&nbsp;chien&nbsp;» finit par désigner ce seul sujet. La <em>prior preservation</em> ajoute à la perte des images <span class="math inline">x^{pr}</span> de «&nbsp;un chien&nbsp;», générées par le modèle avant l’affinage&nbsp;:</p>
+<p><span class="math display">\begin{aligned}\mathcal L=&amp;\ \mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t,c_{[V]})\rVert^2\\&amp;+\lambda\,\mathbb E\,\lVert\varepsilon'-\varepsilon_\theta(x^{pr}_{t'},t',c_{classe})\rVert^2\end{aligned}</span></p>
+<p>L’article prend <span class="math inline">\lambda=1</span>⁠. On combine souvent DreamBooth et LoRA&nbsp;: on garde cette perte, en n’entraînant que les matrices <span class="math inline">A</span> et <span class="math inline">B</span>⁠.</p>
+<p><strong>IP‑Adapter.</strong> L’image de référence, encodée par CLIP, devient 4 tokens. Chaque cross-attention garde sa partie texte et en reçoit une seconde, avec les mêmes requêtes et ses propres <span class="math inline">K'</span> et <span class="math inline">V'</span>&nbsp;:</p>
+<p><span class="math display">\mathrm{softmax}\!\Big(\tfrac{QK^\top}{\sqrt d}\Big)V+\lambda\,\mathrm{softmax}\!\Big(\tfrac{QK'^\top}{\sqrt d}\Big)V'</span></p>
+<p>Avec <span class="math inline">\lambda=0</span>⁠, on retrouve le modèle de départ.</p>
+<p><strong>Les paramètres de LoRA.</strong> Le U‑Net de SD 1.5 a 5, 5 et 6 blocs transformer de largeur <span class="math inline">D=320</span>⁠, 640 et 1280. Chacun a huit projections d’attention, dont la somme des dimensions d’entrée et de sortie vaut <span class="math inline">14D+1536</span>⁠. Le total est <span class="math inline">199\,296\,r</span>⁠, soit 797&nbsp;184 pour <span class="math inline">r=4</span>⁠.</p>
+</div></details>
+</section>
+</section>
+<section id="a-retenir" class="level2 retenir">
+<h2>À retenir</h2>
+<ul>
+<li><strong>Condition</strong>&nbsp;: à <span class="math inline">c</span> fixée, l’optimum du réseau est <span class="math inline">\mathbb E[\varepsilon\mid x_t,c]</span>⁠. Un vecteur s’ajoute au time embedding, une carte alignée se concatène à l’entrée, une séquence passe par la cross-attention.</li>
+<li><strong>Cross-attention</strong>&nbsp;: <span class="math inline">\mathrm{softmax}(QK^\top/\sqrt d)\,V</span>⁠, avec <span class="math inline">Q</span> tirée de l’image, <span class="math inline">K</span> et <span class="math inline">V</span> du texte. Chaque position reçoit une moyenne des valeurs des tokens.</li>
+<li><strong>CFG</strong>&nbsp;: <span class="math inline">\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)</span>⁠. La différence <span class="math inline">\varepsilon_\varnothing-\varepsilon_c</span> est, à un facteur près, le gradient d’un classifieur implicite. Le score guidé est exact à chaque timestep, mais les images obtenues ne suivent pas la densité <span class="math inline">\tilde q_0</span>⁠.</li>
+<li><strong>ControlNet</strong>&nbsp;: une copie entraînée de l’encodeur, reliée au modèle gelé par des zero convolutions. Au premier pas, <span class="math inline">\partial\mathcal L/\partial W=g\,h^\top\ne0</span> mais <span class="math inline">\partial\mathcal L/\partial h=W^\top g=0</span>⁠.</li>
+<li><strong>LoRA</strong>&nbsp;: <span class="math inline">W'=W+BA</span>⁠, de rang <span class="math inline">r</span>⁠, avec <span class="math inline">B=0</span> à l’initialisation.</li>
+</ul>
+</section>
+<div class="suivant">
+<p>Un texte, une guidance scale et, au besoin, une carte de contours déterminent maintenant ce que le modèle génère. <a href="stable-diffusion.html">La page suivante</a> assemble ces composants, le U‑Net et l’autoencodeur en un modèle complet, Stable Diffusion.</p>
+</div>
+<section id="sources" class="level2">
+<h2>Sources</h2>
+<ul>
+<li><a href="https://arxiv.org/abs/2112.10752">Latent diffusion</a>, section 3.3 pour la cross-attention.</li>
+<li><a href="https://arxiv.org/abs/2207.12598">Classifier‑free guidance</a>, tableau 1 pour les mesures (l’article écrit <span class="math inline">(1+w)\,\varepsilon_c-w\,\varepsilon_\varnothing</span>&nbsp;: son <span class="math inline">w=0</span> est notre <span class="math inline">w=1</span>⁠), et <a href="https://arxiv.org/abs/2105.05233">classifier guidance</a>, section 4.</li>
+<li><a href="https://arxiv.org/abs/2408.09000">Bradley et Nakkiran, 2024</a>, pour la distribution que le CFG échantillonne, et le <a href="https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/Negative-prompt">negative prompt</a> dans l’interface qui l’a répandu.</li>
+<li><a href="https://arxiv.org/abs/2302.05543">ControlNet</a>, et son <a href="https://github.com/lllyasviel/ControlNet">code officiel</a> avec une page sur les <a href="https://github.com/lllyasviel/ControlNet/blob/main/docs/faq.md">zero convolutions</a>.</li>
+<li><a href="https://sander.ai/2022/05/26/guidance.html">Guidance: a cheat code for diffusion models</a>, de Sander Dieleman.</li>
+</ul>
+</section>
+    <nav class="voisines" aria-label="Questions voisines">
+      <a class="avant" href="latent.html" rel="prev"><span>Question 4</span><b>Pourquoi diffuser dans un latent ?</b></a>
+      <a class="apres" href="stable-diffusion.html" rel="next"><span>Question 6</span><b>Comment Stable Diffusion est-⁠il construit ?</b></a>
+      <a class="vers-carte" href="index.html#carte=controle">Revoir ces idées sur la carte</a>
+    </nav>
+  </main>
+</div>
+<script type="module" src="assets/js/site.js" onerror="relancer(this.src)"></script>
+
+
+</body></html>

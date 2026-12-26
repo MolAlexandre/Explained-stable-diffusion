@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="fr" data-ref="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le latent · Diffusion</title>
+<meta name="description" content="La diffusion latente emploie deux modèles&nbsp;: un autoencodeur, qui réduit l’image à un latent 48 fois plus petit, et un modèle de diffusion, qui apprend la distribution de ce latent. Entraîné avec une erreur quadratique seule, l’autoencodeur produit des images floues&nbsp;; LPIPS et la perte adverse de PatchGAN corrigent ce défaut.">
+<meta property="og:description" content="La diffusion latente emploie deux modèles&nbsp;: un autoencodeur, qui réduit l’image à un latent 48 fois plus petit, et un modèle de diffusion, qui apprend la distribution de ce latent. Entraîné avec une erreur quadratique seule, l’autoencodeur produit des images floues&nbsp;; LPIPS et la perte adverse de PatchGAN corrigent ce défaut.">
+<meta property="og:title" content="Le latent">
+<meta property="og:site_name" content="Diffusion">
+<meta name="theme-color" content="#edf1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#111714" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="assets/img/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/polices.css">
+<link rel="stylesheet" href="assets/css/palette.css">
+<link rel="stylesheet" href="assets/css/site.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/averia-serif-libre-400.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/literata.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin="" href="assets/fonts/alegreya-sans-400.woff2">
+<link rel="stylesheet" href="assets/css/hauteurs.css">
+<link rel="modulepreload" href="assets/js/theme/page.js">
+<link rel="modulepreload" href="assets/js/theme/place.js">
+<link rel="modulepreload" href="assets/js/theme/preuve.js">
+<link rel="modulepreload" href="assets/js/theme/maths.js">
+<link rel="modulepreload" href="assets/js/theme/ponctuation.js">
+<link rel="modulepreload" href="assets/js/figures/index.js">
+<link rel="modulepreload" href="assets/js/figures/graphe.js">
+<link rel="modulepreload" href="assets/js/figures/monde.js">
+<link rel="modulepreload" href="assets/js/figures/forward.js">
+<link rel="modulepreload" href="assets/js/figures/latent.js">
+
+<script type="module" src="assets/js/bruit.js"></script>
+<link rel="modulepreload" href="assets/js/blocs.js">
+<script>function relancer(u,n){n=n||0;try{if(n>5||Date.now()-(sessionStorage.getItem("relance")||0)<3e4)return}catch(e){return}setTimeout(function(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;sessionStorage.setItem("relance",Date.now());location.reload()}).catch(function(){relancer(u,n+1)})},500*Math.pow(2,n))}</script>
+<script>(function(d){d.classList.add("js");try{var t=localStorage.getItem("theme");if(t)d.dataset.theme=t}catch(e){}})(document.documentElement)</script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script defer="" src="assets/katex/katex.min.js" onerror="relancer(this.src)"></script>
+<script>formulesBrutes=setTimeout(function(){document.documentElement.classList.add("brut")},9000)</script>
+</head>
+<body class="chapitre">
+<a class="saut" href="#contenu">Aller au contenu</a>
+<header class="entete">
+  <div class="barre">
+    <a class="marque" href="index.html" title="Retour à la carte">Diffusion</a>
+    <button type="button" class="ouvre-pages" popovertarget="pages"><i class="num">4</i>Latent</button>
+    <nav id="pages" popover="" aria-label="Les sept pages">
+      <a href="debruiter.html"><i class="num">1</i>DDPM</a>
+      <a href="echantillonner.html"><i class="num">2</i>Échantillonner</a>
+      <a href="reseau.html"><i class="num">3</i>Réseau</a>
+      <a href="latent.html" aria-current="page"><i class="num">4</i>Latent</a>
+      <a href="controle.html"><i class="num">5</i>Contrôle</a>
+      <a href="stable-diffusion.html"><i class="num">6</i>Stable Diffusion</a>
+      <a href="flots.html"><i class="num">7</i>Et depuis</a>
+    </nav>
+    <a class="depot" href="https://github.com/MolAlexandre/diffusion_models">Code</a>
+    <button type="button" class="theme" aria-label="Passer du clair au sombre"><svg viewbox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"></path></svg></button>
+  </div>
+</header>
+<noscript><p class="sans-js">Les schémas et les équations sont dessinés par JavaScript. Sans lui, tout le texte reste lisible et les équations s’affichent en LaTeX.</p></noscript>
+<div class="bandeau" aria-hidden="true"><canvas class="bruit" data-t="640" data-depuis="750" data-duree="1200" data-bande="" data-grain="1"></canvas><p class="niveau"><i>x<sub>t</sub></i>, <i>t</i> = <span data-bruit-t="">640</span></p></div>
+<div class="plan">
+  <aside class="repere">
+    <nav aria-label="Dans cette page">
+<ul>
+<li><a href="#vae"><span class="num">7</span><span>VAE et VQ‑VAE</span></a>
+<ul>
+<li><a href="#compression-perceptuelle-et-compression-sémantique"><span>Compression perceptuelle et compression sémantique</span></a></li>
+<li><a href="#le-vae-une-gaussienne-par-image"><span>Le VAE&nbsp;: une gaussienne par image</span></a></li>
+<li><a href="#poids-kl"><span>Une régularisation presque nulle</span></a></li>
+<li><a href="#echelle-latent"><span>Le facteur d’échelle du latent</span></a></li>
+<li><a href="#le-vqvae-un-latent-discret"><span>Le VQ‑VAE&nbsp;: un latent discret</span></a></li>
+</ul></li>
+<li><a href="#lpips"><span class="num">8</span><span>LPIPS</span></a>
+<ul>
+<li><a href="#pourquoi-la-l2-rend-flou"><span>Pourquoi la L2 rend flou</span></a></li>
+<li><a href="#la-définition-de-lpips"><span>La définition de LPIPS</span></a></li>
+<li><a href="#qui-voit-quoi"><span>Ce que change une distance entre features</span></a></li>
+<li><a href="#des-poids-calibrés-sur-des-jugements-humains"><span>Des poids calibrés sur des jugements humains</span></a></li>
+<li><a href="#les-limites"><span>Les limites</span></a></li>
+</ul></li>
+<li><a href="#patchgan"><span class="num">9</span><span>PatchGAN</span></a>
+<ul>
+<li><a href="#une-perte-adverse"><span>Une perte adverse</span></a></li>
+<li><a href="#ce-que-le-discriminateur-estime"><span>Ce que le discriminateur estime</span></a></li>
+<li><a href="#un-logit-par-patch"><span>Un logit par patch</span></a></li>
+<li><a href="#stabiliser-lentraînement"><span>Stabiliser l’entraînement</span></a></li>
+<li><a href="#aucun-terme-ne-suffit-seul"><span>Aucun terme ne suffit seul</span></a></li>
+</ul></li>
+<li><a href="#a-retenir"><span>À retenir</span></a></li>
+<li><a href="#sources"><span>Sources</span></a></li>
+</ul>
+    </nav>
+    <button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button>
+  </aside>
+  <main id="contenu">
+    <header class="tete">
+      <h1>Pourquoi diffuser dans un latent ?</h1>
+      <p class="chapeau">La diffusion latente emploie deux modèles&nbsp;: un autoencodeur, qui réduit l’image à un latent 48 fois plus petit, et un modèle de diffusion, qui apprend la distribution de ce latent. Entraîné avec une erreur quadratique seule, l’autoencodeur produit des images floues&nbsp;; LPIPS et la perte adverse de PatchGAN corrigent ce défaut.</p>
+      <ul class="fiche">
+        <li><b>Mon code</b> <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/vae.py" title="stable_diffusion/autoencoder/vae.py">vae.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/vqvae.py" title="stable_diffusion/autoencoder/vqvae.py">vqvae.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/lpips.py" title="stable_diffusion/autoencoder/lpips.py">lpips.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/discriminator.py" title="stable_diffusion/autoencoder/discriminator.py">discriminator.py</a>, <a href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/latent_scale.py" title="stable_diffusion/utils/latent_scale.py">latent_scale.py</a></li>
+        <li><b>Papiers</b> <a href="https://arxiv.org/abs/2112.10752">Latent diffusion, 2021</a>, <a href="https://arxiv.org/abs/2012.09841">VQGAN, 2020</a>, <a href="https://arxiv.org/abs/1801.03924">LPIPS, 2018</a>, <a href="https://arxiv.org/abs/1611.07004">PatchGAN, 2016</a></li>
+        <li class="etroit"><button type="button" class="lien ouvrir-preuves" hidden="">Ouvrir les démonstrations</button></li>
+      </ul>
+      <nav class="idees" aria-label="Les idées de cette page">
+        <a href="#vae"><b class="num">7</b> VAE et VQ-VAE</a>
+        <a href="#lpips"><b class="num">8</b> LPIPS</a>
+        <a href="#patchgan"><b class="num">9</b> PatchGAN</a>
+      </nav>
+    </header>
+<section id="vae" class="level2" data-n="7" data-grand="1">
+<h2 data-n="7" data-grand="1"><span class="num">7</span> VAE et VQ‑VAE</h2>
+<div class="sous-titre seul"><p class="phrase">la compression de l’image en un latent</p></div>
+<figure class="fig wide" data-fig="latent"><div class="cadre"></div>
+<figcaption>
+<p>L’entraînement va de l’image <span class="math inline">x</span> au latent bruité <span class="math inline">z_T</span>, la génération de <span class="math inline">z_T</span> à une nouvelle image. Les dimensions sont celles de Stable Diffusion&nbsp;; les latents, agrandis, sont schématisés par une réduction de l’image à 12×12 cases.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> Une image 512×512 a 786&nbsp;432 dimensions, que le débruiteur traite à chaque évaluation. Or l’essentiel de ses bits code des détails à haute fréquence, presque imperceptibles.</li>
+<li><strong>L’idée.</strong> Entraîner d’abord un autoencodeur, qui projette l’image dans un latent de plus basse résolution. La diffusion n’apprend ensuite que la distribution de ce latent, et le décodeur rend l’image.</li>
+<li><strong>Ce qu’on y gagne.</strong> Le latent de Stable Diffusion a 48 fois moins de dimensions et garde l’organisation spatiale de l’image. En contrepartie, l’erreur de reconstruction de l’autoencodeur limite la qualité de toute image générée.</li>
+</ul>
+</div>
+<section id="compression-perceptuelle-et-compression-sémantique" class="level3">
+<h3>Compression perceptuelle et compression sémantique</h3>
+<p>La diffusion latente répartit entre deux modèles ce qu’un modèle en pixels confie à un seul réseau (<a href="https://arxiv.org/abs/2112.10752">Rombach et al., 2021</a>). Un encodeur <span class="math inline">\mathcal E</span> et un décodeur <span class="math inline">\mathcal D</span> se chargent de la <strong>compression perceptuelle</strong>&nbsp;: ils éliminent des détails à haute fréquence, coûteux à coder mais presque invisibles. Avec DDPM, plus de la moitié des bits qui codent sans perte une image CIFAR‑10 décrivent des écarts d’environ un niveau sur 256. La diffusion se limite à la <strong>compression sémantique</strong>&nbsp;: elle apprend la distribution de ce qui reste, les objets, leur disposition, leur style.</p>
+<div class="cle">
+<p><span class="math display">z=\mathcal E(x)\in\mathbb R^{c\times\frac Hf\times\frac Wf},</span><span class="math display">\hat x=\mathcal D(z)\approx x\in\mathbb R^{3\times H\times W}</span></p>
+</div>
+<p>où <span class="math inline">f</span> est le facteur de réduction de chaque côté, et <span class="math inline">c</span> le nombre de canaux du latent. Pour Stable Diffusion, <span class="math inline">f=8</span> et <span class="math inline">c=4</span>&nbsp;: une image 3×512×512 devient un latent 4×64×64. L’article compare des facteurs de 1 à 32. À 1 ou 2, la diffusion reste lente à entraîner&nbsp;; à 32, trop d’information est perdue&nbsp;; 4 et 8 donnent les meilleurs résultats.</p>
+<p>La diffusion part de ce latent, noté alors <span class="math inline">z_0</span>⁠, et <span class="math inline">z_t</span> en est la version bruitée. Le latent reste une grille, où chaque position décrit une région de <span class="math inline">f\times f</span> pixels. Le même U‑Net ou le même DiT s’y applique donc&nbsp;: seul change le nombre de canaux d’entrée et de sortie. Le coût des convolutions est proportionnel au nombre de positions, et celui de l’attention croît au moins aussi vite&nbsp;: pour <span class="math inline">f=8</span>⁠, une évaluation coûte au moins 64 fois moins. L’autoencodeur est entraîné en premier, puis gelé.</p>
+<p>La reconstruction seule ne fixe pas l’amplitude du latent&nbsp;: si l’encodeur le multiplie par une constante et que le décodeur l’en divise, <span class="math inline">\hat x</span> ne change pas. Il faut donc le régulariser&nbsp;: par une divergence de Kullback‑Leibler (KL) dans le VAE, par un codebook dans le VQ‑VAE.</p>
+</section>
+<section id="le-vae-une-gaussienne-par-image" class="level3">
+<h3>Le VAE&nbsp;: une gaussienne par image</h3>
+<p>Dans un VAE, l’encodeur ne rend pas un point, mais une loi gaussienne <span class="math inline">q(z\mid x)=\mathcal N\big(\mu(x),\,\mathrm{diag}\,\sigma^2(x)\big)</span>⁠, dans laquelle on tire le latent.</p>
+<figure class="schema wide" data-schema="vae"><div class="cadre"></div>
+<figcaption>
+<p>Pour MNIST, de 1×32×32 vers un latent 4×8×8. Les blocs sont ceux du U‑Net, sans timestep.</p>
+</figcaption>
+</figure>
+<p>Le décodeur reconstruit <span class="math inline">\hat x</span> à partir de <span class="math inline">z</span> seul, sans skip connection&nbsp;: à la génération, l’encodeur n’est pas évalué, et toute l’information doit passer par <span class="math inline">z</span>⁠.</p>
+<div class="cote">
+<div>
+<p>Un tirage aléatoire ne laisse pas passer le gradient vers <span class="math inline">\mu</span> et <span class="math inline">\sigma</span>⁠. La <strong>reparamétrisation</strong> isole donc l’aléa dans un bruit <span class="math inline">\varepsilon</span> qui ne dépend d’aucun paramètre&nbsp;:</p>
+<p><span class="math display">z=\mu+\sigma\odot\varepsilon,</span><span class="math display">\varepsilon\sim\mathcal N(0,I)</span></p>
+<p><span class="math inline">z</span> est alors une fonction dérivable de <span class="math inline">\mu</span> et de <span class="math inline">\sigma</span>⁠. Une fois l’autoencodeur entraîné, le code prend <span class="math inline">z=\mu</span>⁠.</p>
+</div>
+<div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/vae.py#L102-L110"><code>stable_diffusion/autoencoder/vae.py</code> <span>lignes 102 à 110</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> encode(<span class="va">self</span>, x:torch.Tensor):</span>
+<span>    _, mean, log_var <span class="op">=</span> <span class="va">self</span>.encoder(x)</span>
+<span>    <span class="cf">if</span> <span class="va">self</span>.training:</span>
+<span>        std <span class="op">=</span> torch.exp(<span class="fl">0.5</span> <span class="op">*</span> log_var)</span>
+<span>        eps <span class="op">=</span> torch.randn_like(std)</span>
+<span>        z <span class="op">=</span> mean <span class="op">+</span> std <span class="op">*</span> eps</span>
+<span>    <span class="cf">else</span>:</span>
+<span>        z <span class="op">=</span> mean   <span class="co"># déterministe en inférence</span></span>
+<span>    <span class="cf">return</span> z, mean, log_var</span></code></pre></div></div>
+</div>
+</div>
+<p>La perte d’un VAE est l’opposé d’une borne inférieure de la log-vraisemblance, l’ELBO, déjà utilisée pour la <a href="debruiter.html#elbo">diffusion</a>. Il n’y a ici qu’une variable latente, et l’encodeur est appris.</p>
+<div id="elbo-vae" class="proposition">
+<p><span class="enonce"><strong>Proposition 4.1 (ELBO d’un VAE).</strong></span> Soit un prior <span class="math inline">p(z)=\mathcal N(0,I)</span>⁠, un décodeur <span class="math inline">p(x\mid z)</span> et un encodeur <span class="math inline">q(z\mid x)=\mathcal N(\mu,\mathrm{diag}\,\sigma^2)</span>⁠, où <span class="math inline">\mu</span> et <span class="math inline">\sigma</span> dépendent de <span class="math inline">x</span>⁠. Alors, pour toute image <span class="math inline">x</span>⁠,</p>
+<div class="cle">
+<p><span class="math display">\log p(x)\ \ge\ \underbrace{\mathbb E_{q(z\mid x)}\log p(x\mid z)}_{\text{reconstruction}}-\underbrace{D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)}_{\text{régularisation}}</span></p>
+</div>
+<p><span class="math display">D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)=\tfrac12\sum_j\big(\mu_j^2+\sigma_j^2-1-\log\sigma_j^2\big)</span></p>
+</div>
+<details class="preuve" id="preuve-elbo-vae"><summary>
+<span>Démonstration de la proposition 4.1</span><span class="idee">On multiplie et divise par <span class="math inline">q(z\mid x)</span>⁠, puis on applique l’inégalité de Jensen. La KL ne demande que deux moments de <span class="math inline">z</span>⁠.</span>
+</summary><div class="corps">
+<p><strong>La borne.</strong></p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \log p(x)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\displaystyle\int p(x\mid z)\,p(z)\,dz</span></td>
+<td style="text-align: left;">on intègre la variable latente</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\ \mathbb E_{q(z\mid x)}\left[\dfrac{p(x\mid z)\,p(z)}{q(z\mid x)}\right]</span></td>
+<td style="text-align: left;">on multiplie et on divise par <span class="math inline">q(z\mid x)</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle \ge\ \mathbb E_{q(z\mid x)}\left[\log\dfrac{p(x\mid z)\,p(z)}{q(z\mid x)}\right]</span></td>
+<td style="text-align: left;">Jensen&nbsp;: le logarithme est concave</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_{q(z\mid x)}\log p(x\mid z)-D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)</span></td>
+<td style="text-align: left;">on sépare le logarithme</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>La KL, en une dimension</strong>, entre <span class="math inline">q=\mathcal N(\mu,\sigma^2)</span> et <span class="math inline">p=\mathcal N(0,1)</span>&nbsp;:</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle D_{KL}</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\big[\log q(z)-\log p(z)\big]</span></td>
+<td style="text-align: left;">définition</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E_q\left[-\log\sigma-\dfrac{(z-\mu)^2}{2\sigma^2}+\dfrac{z^2}{2}\right]</span></td>
+<td style="text-align: left;">les <span class="math inline">\log\sqrt{2\pi}</span> s’annulent</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-\log\sigma-\dfrac12+\dfrac{\mu^2+\sigma^2}{2}</span></td>
+<td style="text-align: left;"><span class="math inline">\mathbb E_q(z-\mu)^2=\sigma^2</span> et <span class="math inline">\mathbb E_q\,z^2=\mu^2+\sigma^2</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tfrac12\big(\mu^2+\sigma^2-1-\log\sigma^2\big)</span></td>
+<td style="text-align: left;"><span class="math inline">1/2</span> en facteur</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Les composantes de <span class="math inline">z</span> sont indépendantes sous les deux lois&nbsp;: leurs KL s’ajoutent.</p>
+</div></details>
+<p>Le premier terme mesure la fidélité de la reconstruction&nbsp;: c’est une erreur L2 si <span class="math inline">p(x\mid z)</span> est gaussienne, une erreur L1 si elle est laplacienne. Le second rapproche la loi de chaque latent de <span class="math inline">\mathcal N(0,I)</span>⁠.</p>
+</section>
+<section id="poids-kl" class="level3">
+<h3>Une régularisation presque nulle</h3>
+<p>Dans la diffusion latente, la KL est multipliée par un poids <span class="math inline">\lambda=10^{-6}</span>⁠. Un VAE utilisé seul demande une KL bien plus forte, car il génère en tirant <span class="math inline">z</span> dans <span class="math inline">\mathcal N(0,I)</span>&nbsp;: la distribution des latents doit en être proche. Ici, la diffusion apprend cette distribution, et la KL ne sert plus qu’à borner l’amplitude des latents.</p>
+<p><strong>L’encodeur devient presque déterministe.</strong> Avec une reconstruction L2, <span class="math inline">\lambda</span> est la variance que l’on suppose au décodeur&nbsp;: si <span class="math inline">p(x\mid z)=\mathcal N\big(\mathcal D(z),\lambda I\big)</span>⁠, l’opposé de l’ELBO vaut, à une constante près et après multiplication par <span class="math inline">\lambda</span>⁠,</p>
+<p><span class="math display">\tfrac12\,\mathbb E_{q(z\mid x)}\lVert x-\mathcal D(z)\rVert^2+\lambda\,D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)</span></p>
+<p>Pour des pixels dans <span class="math inline">[-1,1]</span>⁠, <span class="math inline">\lambda=10^{-6}</span> correspond à un écart-type de 0,001, soit un huitième de niveau de gris&nbsp;: on demande une reconstruction presque exacte.</p>
+<div id="variance-latent" class="proposition">
+<p><span class="enonce"><strong>Proposition 4.2 (variance du latent selon le poids de la KL).</strong></span> Soit <span class="math inline">\mathcal D</span> un décodeur linéarisé autour de <span class="math inline">\mu</span>⁠, <span class="math inline">\mathcal D(\mu+\delta)=\mathcal D(\mu)+J\delta</span>⁠, et <span class="math inline">a_j</span> le carré de la norme de la <span class="math inline">j</span>‑ième colonne de <span class="math inline">J</span>⁠. Alors la variance qui minimise la perte ci-dessus est</p>
+<p><span class="math display">\sigma_j^2=\frac{\lambda}{\lambda+a_j}</span></p>
+</div>
+<details class="preuve" id="preuve-variance-latent"><summary>
+<span>Démonstration de la proposition 4.2</span><span class="idee">Le bruit ajouté à <span class="math inline">z</span> augmente l’erreur de reconstruction en proportion de <span class="math inline">\sigma_j^2</span>⁠, et la KL s’oppose à ce que <span class="math inline">\sigma_j</span> tende vers 0. On annule la dérivée.</span>
+</summary><div class="corps">
+<p>On note <span class="math inline">r=x-\mathcal D(\mu)</span>⁠. Comme <span class="math inline">z=\mu+\sigma\odot\varepsilon</span>⁠, l’erreur est <span class="math inline">x-\mathcal D(z)=r-J(\sigma\odot\varepsilon)</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert x-\mathcal D(z)\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\lVert r\rVert^2+\mathbb E\lVert J(\sigma\odot\varepsilon)\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\varepsilon</span> est centré&nbsp;: le terme croisé est nul</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\lVert r\rVert^2+\sum_ja_j\sigma_j^2</span></td>
+<td style="text-align: left;">composantes de <span class="math inline">\varepsilon</span> indépendantes, de variance 1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">perte en <span class="math inline">\displaystyle \sigma_j</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tfrac12a_j\sigma_j^2+\tfrac\lambda2\big(\sigma_j^2-\log\sigma_j^2\big)+C</span></td>
+<td style="text-align: left;">proposition 4.1</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">dérivée en <span class="math inline">\displaystyle \sigma_j^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\tfrac12\Big(a_j+\lambda-\dfrac{\lambda}{\sigma_j^2}\Big)</span></td>
+<td style="text-align: left;">on dérive par rapport à <span class="math inline">\sigma_j^2</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La perte est convexe en <span class="math inline">\sigma_j^2</span>⁠, et sa dérivée s’annule pour <span class="math inline">\sigma_j^2=\lambda/(\lambda+a_j)</span>&nbsp;: c’est le minimum.</p>
+</div></details>
+<p>Le coefficient <span class="math inline">a_j</span> mesure de combien la reconstruction change avec la composante <span class="math inline">j</span>⁠. Avec <span class="math inline">\lambda=10^{-6}</span>⁠, <span class="math inline">\sigma_j</span> est presque nul pour toute composante utile. Avec <span class="math inline">\lambda=1</span>⁠, une composante de faible effet (⁠<span class="math inline">a_j\ll1</span>⁠) recevrait au contraire <span class="math inline">\sigma_j\approx1</span>⁠, l’écart-type du prior&nbsp;: elle ne transmettrait presque plus d’information, et le détail qu’elle code serait perdu.</p>
+</section>
+<section id="echelle-latent" class="level3">
+<h3>Le facteur d’échelle du latent</h3>
+<p>On divise le latent par son écart-type avant la diffusion, car le noise schedule est réglé pour des données de variance 1. La KL empêche l’amplitude de croître sans limite mais, aussi faible, elle ne la ramène pas à 1&nbsp;: l’écart-type du latent de Stable Diffusion est d’environ 5,5. Sans correction, le SNR serait trente fois plus grand à chaque timestep, et il resterait au dernier un signal d’écart-type <span class="math inline">5{,}5\sqrt{\bar\alpha_T}\approx0{,}37</span>⁠, alors que la génération part d’un bruit pur.</p>
+<p>L’écart-type se mesure sur quelques batches d’images. Pour Stable Diffusion, le latent est multiplié par <span class="math inline">1/5{,}49=0{,}18215</span> avant la diffusion, et divisé par ce facteur avant le décodeur. Chaque autoencodeur a le sien&nbsp;: 0,13025 pour SDXL.</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/utils/latent_scale.py#L16-L21"><code>stable_diffusion/utils/latent_scale.py</code> <span>lignes 16 à 21</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="kw">def</span> encode(<span class="va">self</span>, x: torch.Tensor):</span>
+<span>    z, <span class="op">*</span>rest <span class="op">=</span> <span class="va">self</span>.autoencoder.encode(x)</span>
+<span>    <span class="cf">return</span> (z.<span class="bu">float</span>() <span class="op">*</span> <span class="va">self</span>.scale, <span class="op">*</span>rest)  <span class="co"># float : en précision mixte, le bruit et la cible restent en float32</span></span>
+<span></span>
+<span><span class="kw">def</span> decode(<span class="va">self</span>, z: torch.Tensor):</span>
+<span>    <span class="cf">return</span> <span class="va">self</span>.autoencoder.decode(z <span class="op">/</span> <span class="va">self</span>.scale)</span></code></pre></div></div>
+<figure class="img wide"><img loading="lazy" src="assets/img/vae-recon.png" alt="Images MNIST, leurs latents et leurs reconstructions">
+<figcaption>
+<p>En haut, des images MNIST&nbsp;; au milieu, les quatre canaux de leur latent 4×8×8, où l’organisation spatiale du chiffre se lit encore&nbsp;; en bas, les reconstructions. Version réduite de mon VAE, entraînée avec L1 et KL seulement&nbsp;; images d’entraînement.</p>
+</figcaption>
+</figure>
+<details class="aparte"><summary>
+<span>Les dimensions des latents, de mon VAE à FLUX.2</span>
+</summary><div class="corps">
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;"></th>
+<th style="text-align: left;">Entrée</th>
+<th style="text-align: left;">Latent</th>
+<th style="text-align: right;">Réduction du nombre de valeurs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Mon VAE (MNIST)</td>
+<td style="text-align: left;">1×32×32</td>
+<td style="text-align: left;">4×8×8</td>
+<td style="text-align: right;">4 fois</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Mon VQ‑VAE (MNIST)</td>
+<td style="text-align: left;">1×32×32</td>
+<td style="text-align: left;">4×4×4</td>
+<td style="text-align: right;">16 fois</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Stable Diffusion 1.5</td>
+<td style="text-align: left;">3×512×512</td>
+<td style="text-align: left;">4×64×64</td>
+<td style="text-align: right;">48 fois</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">SD3, FLUX.1</td>
+<td style="text-align: left;">3×1024×1024</td>
+<td style="text-align: left;">16×128×128</td>
+<td style="text-align: right;">12 fois</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">FLUX.2</td>
+<td style="text-align: left;">3×1024×1024</td>
+<td style="text-align: left;">32×128×128</td>
+<td style="text-align: right;">6 fois</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><a href="https://arxiv.org/abs/2403.03206">SD3</a> garde <span class="math inline">f=8</span> mais passe de 4 à 16 canaux&nbsp;: la reconstruction gagne 3,5 dB de PSNR, de 25,1 à 28,6 (le PSNR mesure l’erreur quadratique en décibels&nbsp;: plus il est élevé, plus la reconstruction est fidèle). Les canaux supplémentaires n’allongent pas la séquence de tokens, donc ne changent presque pas le coût du débruiteur.</p>
+<p>Mon poids de KL est celui de l’article, avec une réserve&nbsp;: je moyenne les pertes là où le code officiel les somme. Comme mon latent a quatre fois moins de valeurs que l’image, ma KL pèse quatre fois plus. Elle reste négligeable.</p>
+</div></details>
+</section>
+<section id="le-vqvae-un-latent-discret" class="level3">
+<h3>Le VQ‑VAE&nbsp;: un latent discret</h3>
+<p>Le VAE limite l’information du latent par un bruit, le VQ‑VAE par un arrondi. Un <strong>codebook</strong> est une table apprise de <span class="math inline">K</span> vecteurs <span class="math inline">e_1,\dots,e_K</span>⁠, de la dimension des canaux du latent. L’encodeur rend un vecteur <span class="math inline">z_e</span> par position, sans moyenne ni variance, et la quantification le remplace par son plus proche voisin&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">z_q=e_{k^\star},</span><span class="math display"> k^\star=\arg\min_k\lVert z_e-e_k\rVert_2</span></p>
+</div>
+<figure class="schema wide" data-schema="vqvae"><div class="cadre"></div>
+<figcaption>
+<p>Dans mon repo, <span class="math inline">K=8192</span>&nbsp;: une image devient une grille de 4×4 indices, de 13 bits chacun. En pointillé, le trajet du gradient, qui contourne l’argmin.</p>
+</figcaption>
+</figure>
+<p>L’argmin est constant par morceaux&nbsp;: son gradient est nul presque partout, et l’encodeur n’apprendrait rien de la reconstruction. L’entraînement repose donc sur une approximation du gradient et sur deux pertes supplémentaires. On note <span class="math inline">\mathrm{sg}</span> (<em>stop-gradient</em>) l’opération qui garde une valeur et annule son gradient&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">z_q\leftarrow z_e+\mathrm{sg}[z_q-z_e],</span><span class="math display">\mathcal L_{VQ}=\underbrace{\lVert\mathrm{sg}[z_e]-z_q\rVert^2}_{\text{codebook}}+\beta\,\underbrace{\lVert z_e-\mathrm{sg}[z_q]\rVert^2}_{\text{commitment}}</span></p>
+</div>
+<ol type="1">
+<li><strong>Straight-through.</strong> Le décodeur reçoit <span class="math inline">z_q</span>⁠, mais son gradient est recopié tel quel sur <span class="math inline">z_e</span>⁠, comme si la quantification était l’identité. L’approximation est d’autant meilleure que <span class="math inline">z_q</span> est proche de <span class="math inline">z_e</span>⁠.</li>
+<li><strong>Perte de codebook.</strong> À cause de cette copie, le codebook ne reçoit aucun gradient de la reconstruction. Ce terme déplace donc chaque vecteur choisi vers la moyenne des sorties de l’encodeur qu’il remplace&nbsp;: c’est un <span class="math inline">k</span>-means, fait par descente de gradient.</li>
+<li><strong>Perte de commitment.</strong> Sans elle, les sorties de l’encodeur pourraient croître sans limite, ou changer de vecteur plus vite que le codebook ne s’adapte. Ce terme retient donc <span class="math inline">z_e</span> près du vecteur choisi. Son poids est <span class="math inline">\beta=0{,}25</span>&nbsp;; dans l’article, le résultat ne change pas entre 0,1 et 2.</li>
+</ol>
+<details class="aparte"><summary>
+<span>Le déplacement des vecteurs en deux dimensions, et les vecteurs inutilisés</span>
+</summary><div class="corps">
+<figure class="fig wide" data-fig="codebook"><div class="cadre"></div>
+<figcaption>
+<p>Un codebook de 18 vecteurs en dimension 2. La zone colorée contient tous les <span class="math inline">z_e</span> quantifiés par le même vecteur. À chaque itération, la perte de codebook déplace le vecteur choisi vers <span class="math inline">z_e</span>, et la perte de commitment déplace <span class="math inline">z_e</span> vers lui, quatre fois moins.</p>
+</figcaption>
+</figure>
+<p>Seul un vecteur choisi reçoit un gradient. Un vecteur éloigné de toutes les sorties de l’encodeur n’est jamais choisi, donc ne bouge plus&nbsp;: une partie du codebook reste inutilisée (<em>codebook collapse</em>). Deux remèdes sont courants&nbsp;: initialiser tous les vecteurs près de zéro, dans <span class="math inline">[-1/K,1/K]</span> comme le code de <a href="https://arxiv.org/abs/2012.09841">VQGAN</a>, ou replacer les vecteurs inactifs sur des sorties de l’encodeur.</p>
+</div></details>
+<details class="aparte"><summary>
+<span>Le code du quantificateur, et le choix entre VAE et VQ‑VAE</span>
+</summary><div class="corps">
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/vqvae.py#L17-L28"><code>stable_diffusion/autoencoder/vqvae.py</code> <span>lignes 17 à 28</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>z_e_flat <span class="op">=</span> z_e.permute(<span class="dv">0</span>,<span class="dv">2</span>,<span class="dv">3</span>,<span class="dv">1</span>).reshape(<span class="op">-</span><span class="dv">1</span>,d) <span class="co"># (B, d, H, W) → (N, d) le batch et la position spatiale ne jouent aucun rôle pour le codebook, chaque N vecteur est traité indépendamment.</span></span>
+<span>distances <span class="op">=</span> torch.cdist(z_e_flat, <span class="va">self</span>.codebook.weight)</span>
+<span></span>
+<span>indices <span class="op">=</span> torch.argmin(distances, dim<span class="op">=</span><span class="dv">1</span>) <span class="co"># sur une ligne on regarde dans d la dim=1 colonne la valeur la plus petite. (N,)</span></span>
+<span>z_q_flat <span class="op">=</span> <span class="va">self</span>.codebook(indices) <span class="co"># on récupère les lignes d'indices (N,) et on obtient une matrice (N,d)</span></span>
+<span>z_q <span class="op">=</span> z_q_flat.reshape(B,H,W,d).permute(<span class="dv">0</span>,<span class="dv">3</span>,<span class="dv">1</span>,<span class="dv">2</span>)</span>
+<span></span>
+<span>codebook_loss <span class="op">=</span> F.mse_loss(z_q, z_e.detach())</span>
+<span>commitment_loss <span class="op">=</span> F.mse_loss(z_e, z_q.detach())</span>
+<span>vq_loss <span class="op">=</span> codebook_loss <span class="op">+</span> <span class="va">self</span>.beta <span class="op">*</span> commitment_loss</span>
+<span></span>
+<span>z_q <span class="op">=</span> z_e <span class="op">+</span> (z_q <span class="op">-</span> z_e).detach() <span class="co"># forward z_q, backward coupe le graphe (z_q - z_e), gradient de la loss remonte uniquement via z_e comme si c'était une identité.</span></span></code></pre></div></div>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;"></th>
+<th style="text-align: left;">Mon VAE</th>
+<th style="text-align: left;">Mon VQ‑VAE</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Latent</td>
+<td style="text-align: left;">continu</td>
+<td style="text-align: left;">indices dans un codebook</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Sortie de l’encodeur</td>
+<td style="text-align: left;"><span class="math inline">2\times4</span> canaux, <span class="math inline">\mu</span> et <span class="math inline">\log\sigma^2</span></td>
+<td style="text-align: left;">4 canaux, <span class="math inline">z_e</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Régularisation</td>
+<td style="text-align: left;">KL, poids <span class="math inline">10^{-6}</span></td>
+<td style="text-align: left;">codebook + 0,25 × commitment</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Encodeur, décodeur</td>
+<td style="text-align: left;">1,40 M et 1,47 M</td>
+<td style="text-align: left;">1,98 M et 2,71 M, plus 32&nbsp;768 pour le codebook</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>La diffusion latente fonctionne avec les deux, et Stable Diffusion utilise la version KL. Dans la version VQ, l’article diffuse <span class="math inline">z_e</span>⁠, avant quantification, et la quantification devient la première couche du décodeur&nbsp;: elle ramène sur le codebook les petites erreurs de la diffusion. Mon code diffuse après la quantification, sans cette correction.</p>
+</div></details>
+<p>Dans les deux cas, la régularisation est faible, et la qualité de l’autoencodeur dépend surtout de sa perte de reconstruction. Or une erreur pixel par pixel, L1 ou L2, donne des images floues.</p>
+</section>
+</section>
+<section id="lpips" class="level2" data-n="8" data-grand="1">
+<h2 data-n="8" data-grand="1"><span class="num">8</span> LPIPS</h2>
+<div class="sous-titre seul"><p class="phrase">une distance perceptuelle entre features</p></div>
+<figure class="fig wide" data-fig="distances"><div class="cadre"></div>
+<figcaption>
+<p>Deux versions d’une même image, comparées à l’original <span class="math inline">x</span>. En jaune, celle que chaque distance juge la plus proche&nbsp;: pixel par pixel, la version lissée&nbsp;; entre features normalisées <span class="math inline">\varphi</span>, la version décalée, qui a gardé ses détails. Dans une colonne, les deux cartes ont la même échelle. Un banc de filtres orientés remplace ici VGG16.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> Une perte L2 compare les images pixel par pixel. Quand plusieurs détails sont plausibles, elle est minimale pour leur moyenne, une image floue.</li>
+<li><strong>L’idée.</strong> Comparer les features des deux images dans un réseau de classification gelé, VGG16, à cinq profondeurs. Les canaux sont pondérés par des poids ajustés sur des jugements humains de similarité.</li>
+<li><strong>Ce qu’on y gagne.</strong> Une perte dérivable, plus proche de la perception, qui pénalise la disparition des textures. Elle demande une évaluation de VGG16 par image, et ne compare qu’à une seule référence.</li>
+</ul>
+</div>
+<section id="pourquoi-la-l2-rend-flou" class="level3">
+<h3>Pourquoi la L2 rend flou</h3>
+<p><strong>La L2 est minimale pour la moyenne des images compatibles avec le latent.</strong> Le latent <span class="math inline">z</span> ne détermine pas l’image&nbsp;: les hautes fréquences ont été en partie éliminées, et plusieurs images nettes, de textures différentes, lui correspondent. On note <span class="math inline">p(x\mid z)</span> leur loi. Le décodeur n’en rend pourtant qu’une.</p>
+<div id="moyenne-conditionnelle" class="proposition">
+<p><span class="enonce"><strong>Proposition 4.3 (le minimum de la L2 est une moyenne).</strong></span> Soit <span class="math inline">z</span> un latent, <span class="math inline">m=\mathbb E[x\mid z]</span> et <span class="math inline">V=\mathbb E\big[\lVert x-m\rVert^2\mid z\big]</span>⁠, supposée finie.</p>
+<ol type="i">
+<li><p>Pour toute image <span class="math inline">\hat x</span> qui ne dépend que de <span class="math inline">z</span>⁠, <span class="math inline">\ \mathbb E\big[\lVert x-\hat x\rVert^2\mid z\big]=V+\lVert m-\hat x\rVert^2</span>⁠. L’erreur est donc minimale pour <span class="math inline">\hat x=m</span>⁠, où elle vaut <span class="math inline">V</span>⁠.</p></li>
+<li><p>Soit <span class="math inline">x'</span> une image tirée dans <span class="math inline">p(x\mid z)</span>⁠, indépendamment de <span class="math inline">x</span>⁠. Alors <span class="math inline">\ \mathbb E\big[\lVert x-x'\rVert^2\mid z\big]=2V</span>⁠.</p></li>
+</ol>
+</div>
+<details class="preuve" id="preuve-moyenne"><summary>
+<span>Démonstration de la proposition 4.3</span><span class="idee">On ajoute et retire la moyenne <span class="math inline">m</span>⁠. Dans les deux cas, le terme croisé est nul.</span>
+</summary><div class="corps">
+<p>Toutes les espérances sont prises sachant <span class="math inline">z</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert x-\hat x\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert(x-m)+(m-\hat x)\rVert^2</span></td>
+<td style="text-align: left;">on ajoute et on retire <span class="math inline">m</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert x-m\rVert^2+\lVert m-\hat x\rVert^2+2\,\mathbb E[x-m]^\top(m-\hat x)</span></td>
+<td style="text-align: left;"><span class="math inline">m-\hat x</span> est constant sachant <span class="math inline">z</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =V+\lVert m-\hat x\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\mathbb E[x-m]=0</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle \mathbb E\lVert x-x'\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert(x-m)-(x'-m)\rVert^2</span></td>
+<td style="text-align: left;">on ajoute et on retire <span class="math inline">m</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\mathbb E\lVert x-m\rVert^2+\mathbb E\lVert x'-m\rVert^2</span></td>
+<td style="text-align: left;"><span class="math inline">x</span> et <span class="math inline">x'</span> indépendantes, de moyenne <span class="math inline">m</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =2V</span></td>
+<td style="text-align: left;"><span class="math inline">x</span> et <span class="math inline">x'</span> ont la même loi</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div></details>
+<p>Une moyenne de textures différentes n’a plus de texture&nbsp;: un pixel blanc ou noir à chances égales devient gris, et <span class="math inline">m</span> est une image lissée. La L2 la préfère à toute image nette plausible, dont l’erreur est en moyenne deux fois plus grande. Le flou ne vient donc pas d’un défaut de capacité du décodeur&nbsp;: c’est le minimum de sa perte. Avec la L1, le minimum est atteint par la <strong>médiane</strong> conditionnelle de chaque pixel&nbsp;: les bords sont plus francs, mais la texture disparaît aussi.</p>
+<details class="aparte"><summary>
+<span>Pourquoi la diffusion, entraînée elle aussi avec une L2, ne donne pas d’images floues</span>
+</summary><div class="corps">
+<p>Son estimation <span class="math inline">\hat x_0</span> est bien une moyenne conditionnelle, floue à fort bruit. Mais elle ne sert qu’à calculer une transition. Au timestep suivant, elle est recalculée à partir d’un état moins bruité, compatible avec moins d’images, et elle devient plus nette. Le décodeur de l’autoencodeur, lui, répond en une seule évaluation.</p>
+</div></details>
+</section>
+<section id="la-définition-de-lpips" class="level3">
+<h3>La définition de LPIPS</h3>
+<p>LPIPS (<em>Learned Perceptual Image Patch Similarity</em>, <a href="https://arxiv.org/abs/1801.03924">Zhang et al., 2018</a>) compare des features au lieu des pixels. On évalue séparément <span class="math inline">x</span> et <span class="math inline">\hat x</span> dans le même VGG16, un réseau convolutif entraîné à classer ImageNet, dont les poids sont gelés. On relève les features de cinq couches&nbsp;: à la couche <span class="math inline">l</span>⁠, un vecteur <span class="math inline">y^l_{hw}(x)</span> de <span class="math inline">C_l</span> composantes en chaque position <span class="math inline">(h,w)</span> d’une grille <span class="math inline">H_l\times W_l</span>⁠.</p>
+<div id="lpips-definition" class="definition">
+<p><span class="enonce"><strong>Définition 4.4 (LPIPS).</strong></span> Soit <span class="math inline">w^l_c\ge0</span> un poids par canal, et <span class="math inline">\hat y^{\,l}_{hw}=y^l_{hw}/\lVert y^l_{hw}\rVert_2</span> les features normalisées sur les canaux. La distance LPIPS est</p>
+<div class="cle">
+<p><span class="math display">d(x,\hat x)=\sum_{l=1}^{5}\frac1{H_lW_l}\sum_{h,w}\ \sum_{c=1}^{C_l}w^l_c\,\big(\hat y^{\,l}_{hwc}(x)-\hat y^{\,l}_{hwc}(\hat x)\big)^2</span></p>
+</div>
+</div>
+<figure class="schema zoom wide" data-schema="lpips" data-parent="ae-train" data-noeud="lp"><div class="cadre"></div>
+<figcaption>
+<p>Chacune des cinq couches fournit un écart, et LPIPS en est la somme.</p>
+</figcaption>
+</figure>
+<div class="cote">
+<div>
+<p>La normalisation sur les canaux conserve la direction du vecteur de features, pas sa norme&nbsp;: on compare quels motifs sont présents en une position, et non leur contraste. Avec des poids égaux à 1, la somme sur <span class="math inline">c</span> vaut <span class="math inline">2(1-\cos)</span>⁠, où <span class="math inline">\cos</span> est le cosinus entre les deux vecteurs.</p>
+<p>Les premières couches répondent à des bords et à des textures fines, les dernières à des parties d’objets. La somme compare donc les images à plusieurs échelles.</p>
+</div>
+<div>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;"><span class="math inline">l</span></th>
+<th style="text-align: left;">Couche</th>
+<th style="text-align: right;">Canaux</th>
+<th style="text-align: right;">Champ réceptif</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">1</td>
+<td style="text-align: left;">relu1_2</td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">5 px</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">relu2_2</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">14 px</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">relu3_3</td>
+<td style="text-align: right;">256</td>
+<td style="text-align: right;">40 px</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">relu4_3</td>
+<td style="text-align: right;">512</td>
+<td style="text-align: right;">92 px</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">relu5_3</td>
+<td style="text-align: right;">512</td>
+<td style="text-align: right;">196 px</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</section>
+<section id="qui-voit-quoi" class="level3">
+<h3>Ce que change une distance entre features</h3>
+<p><strong>Une distance entre features pénalise la disparition d’une texture bien plus que son déplacement.</strong> Dans la <a href="#lpips">figure en tête de partie</a>, la version lissée est 3 fois plus proche de l’original que la version décalée si l’on compare les pixels, et 15 fois plus éloignée si l’on compare les features. Lisser l’image supprime les réponses des filtres aux motifs fins, alors qu’un petit décalage ne fait que les déplacer.</p>
+<p>Il en va de même pour deux tirages d’une même texture&nbsp;: les filtres y répondent de façon voisine, alors que la moyenne <span class="math inline">m</span> de tous les tirages, lissée, n’a plus ces motifs. Une telle perte préfère donc, contrairement à la L2, une texture plausible à cette moyenne.</p>
+<figure class="fig wide" data-fig="textures"><div class="cadre"></div>
+<figcaption>
+<p>Trois tirages d’une même texture, sur les mêmes basses fréquences, et la moyenne <span class="math inline">m</span> de tous les tirages possibles. En jaune, les images que chaque distance juge les plus proches de <span class="math inline">x</span>. Entre pixels, c’est <span class="math inline">m</span>&nbsp;: son erreur quadratique est <span class="math inline">V</span>, contre <span class="math inline">2V</span> pour <span class="math inline">x'</span> et <span class="math inline">x''</span>, comme le prévoit la proposition 4.3. Entre features, <span class="math inline">m</span> est au contraire près de sept fois plus éloignée.</p>
+</figcaption>
+</figure>
+<p>La normalisation rend toutefois la distance peu sensible à la luminosité et au contraste. On garde donc une perte L1 à côté de LPIPS, pour fixer les couleurs.</p>
+<details class="aparte"><summary>
+<span>Comment ces deux figures sont calculées</span>
+</summary><div class="corps">
+<p><strong>Les deux versions.</strong> L’image a 160×160 pixels, entre 0 et 1. La version lissée est sa convolution par une gaussienne d’écart-type 2 pixels, la version décalée une translation de 3 pixels. Les features sont les amplitudes des réponses de 12 filtres de Gabor (trois échelles, quatre orientations), moyennées par une gaussienne d’écart-type 4 pixels. On leur applique la définition 4.4 pour une seule couche, avec des poids égaux à 1. Ce n’est pas LPIPS, qui emploie cinq couches de VGG16, mais c’est le même mécanisme.</p>
+<p><strong>Les trois tirages.</strong> Les basses fréquences sont celles de l’image, lissée par une gaussienne d’écart-type 3 pixels. Chaque tirage y ajoute un bruit indépendant, de même écart-type local que les détails retirés. L’espérance des tirages est donc l’image lissée. Les features sont les mêmes que ci-dessus.</p>
+</div></details>
+</section>
+<section id="des-poids-calibrés-sur-des-jugements-humains" class="level3">
+<h3>Des poids calibrés sur des jugements humains</h3>
+<p>Les 1&nbsp;472 poids <span class="math inline">w^l_c</span> sont les seuls paramètres appris. Des participants voient une image de référence de 64×64 pixels et deux versions dégradées, et choisissent la plus proche. Un petit réseau prédit leur choix à partir des deux distances, et l’on ajuste les poids <span class="math inline">w</span> par entropie croisée sur environ 300&nbsp;000 réponses. Ces poids sont maintenus positifs ou nuls, car un écart supplémentaire ne doit jamais réduire la distance.</p>
+<p>Fréquence d’accord avec les participants, en moyenne sur six jeux de test&nbsp;:</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Distance</th>
+<th style="text-align: right;">Accord</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">L2</td>
+<td style="text-align: right;">63,2&nbsp;%</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">SSIM, sur des moyennes et des variances locales</td>
+<td style="text-align: right;">63,1&nbsp;%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">VGG16, poids égaux</td>
+<td style="text-align: right;">67,0&nbsp;%</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">VGG16, poids <span class="math inline">w</span> appris</td>
+<td style="text-align: right;">69,2&nbsp;%</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Un participant, face aux autres</td>
+<td style="text-align: right;">73,9&nbsp;%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Les features d’un classifieur suivent donc mieux la perception que les pixels, avant même tout calibrage. Ce résultat vient de leur apprentissage&nbsp;: un réseau aux poids aléatoires ne dépasse pas 64,3&nbsp;%.</p>
+<details class="aparte"><summary>
+<span>Le code, les poids publiés, et une différence d’écriture avec l’article</span>
+</summary><div class="corps">
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/lpips.py#L83-L95"><code>stable_diffusion/autoencoder/lpips.py</code> <span>lignes 83 à 95</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="co"># normalisation L2 + différence²</span></span>
+<span>diff0 <span class="op">=</span> (normalize_tensor(feats0[<span class="dv">0</span>]) <span class="op">-</span> normalize_tensor(feats1[<span class="dv">0</span>])) <span class="op">**</span> <span class="dv">2</span></span>
+<span>diff1 <span class="op">=</span> (normalize_tensor(feats0[<span class="dv">1</span>]) <span class="op">-</span> normalize_tensor(feats1[<span class="dv">1</span>])) <span class="op">**</span> <span class="dv">2</span></span>
+<span>diff2 <span class="op">=</span> (normalize_tensor(feats0[<span class="dv">2</span>]) <span class="op">-</span> normalize_tensor(feats1[<span class="dv">2</span>])) <span class="op">**</span> <span class="dv">2</span></span>
+<span>diff3 <span class="op">=</span> (normalize_tensor(feats0[<span class="dv">3</span>]) <span class="op">-</span> normalize_tensor(feats1[<span class="dv">3</span>])) <span class="op">**</span> <span class="dv">2</span></span>
+<span>diff4 <span class="op">=</span> (normalize_tensor(feats0[<span class="dv">4</span>]) <span class="op">-</span> normalize_tensor(feats1[<span class="dv">4</span>])) <span class="op">**</span> <span class="dv">2</span></span>
+<span></span>
+<span><span class="co"># pondération apprise + moyenne spatiale + somme</span></span>
+<span>res <span class="op">=</span> (<span class="va">self</span>.lin0(diff0).mean([<span class="dv">2</span>, <span class="dv">3</span>]) <span class="op">+</span></span>
+<span>       <span class="va">self</span>.lin1(diff1).mean([<span class="dv">2</span>, <span class="dv">3</span>]) <span class="op">+</span></span>
+<span>       <span class="va">self</span>.lin2(diff2).mean([<span class="dv">2</span>, <span class="dv">3</span>]) <span class="op">+</span></span>
+<span>       <span class="va">self</span>.lin3(diff3).mean([<span class="dv">2</span>, <span class="dv">3</span>]) <span class="op">+</span></span>
+<span>       <span class="va">self</span>.lin4(diff4).mean([<span class="dv">2</span>, <span class="dv">3</span>]))</span></code></pre></div></div>
+<p>Il faut charger les poids <span class="math inline">w</span> publiés, comme le fait <code>load_lpips</code>. Tirés au hasard, une partie serait négative, et la distance pourrait baisser quand les images s’éloignent. Si le fichier manque, le code donne le même poids à tous les canaux&nbsp;:</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/autoencoder/lpips.py#L107-L114"><code>stable_diffusion/autoencoder/lpips.py</code> <span>lignes 107 à 114</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span><span class="cf">try</span>:</span>
+<span>    published <span class="op">=</span> torch.load(lin_path, map_location<span class="op">=</span><span class="st">"cpu"</span>, weights_only<span class="op">=</span><span class="va">True</span>)</span>
+<span>    weights <span class="op">=</span> [published[<span class="ss">f"lin</span><span class="sc">{</span>i<span class="sc">}</span><span class="ss">.model.1.weight"</span>] <span class="cf">for</span> i <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">5</span>)]  <span class="co"># (1, C, 1, 1)</span></span>
+<span>    <span class="bu">print</span>(<span class="ss">f"Poids LPIPS chargés : </span><span class="sc">{</span>lin_path<span class="sc">}</span><span class="ss">"</span>)</span>
+<span><span class="cf">except</span> <span class="pp">FileNotFoundError</span>:</span>
+<span>    <span class="co"># Tirés au hasard, la moitié des poids seraient négatifs : une différence ferait baisser la perte.</span></span>
+<span>    <span class="co"># 1/5 : la moyenne des cinq étages, sans préférer aucun canal</span></span>
+<span>    weights <span class="op">=</span> [torch.full_like(lin.layer[<span class="dv">1</span>].weight, <span class="dv">1</span> <span class="op">/</span> <span class="dv">5</span>) <span class="cf">for</span> lin <span class="kw">in</span> lins]</span></code></pre></div></div>
+<p>L’article écrit <span class="math inline">\lVert w_l\odot(\hat y-\hat y_0)\rVert^2</span>⁠, avec le poids à l’intérieur du carré. Le code, l’officiel comme le mien, pondère après le carré&nbsp;: le <span class="math inline">w</span> du code est le carré de celui de l’article.</p>
+<p>Une perte sur les features de VGG16 laisse par ailleurs un léger motif quadrillé dans les images (<a href="https://arxiv.org/abs/1603.08155">Johnson et al., 2016</a>).</p>
+</div></details>
+</section>
+<section id="les-limites" class="level3">
+<h3>Les limites</h3>
+<ul>
+<li><strong>La référence reste unique.</strong> LPIPS compare <span class="math inline">\hat x</span> à l’image d’origine. Quand plusieurs textures sont compatibles avec <span class="math inline">z</span>⁠, son minimum est encore un compromis, entre leurs features cette fois.</li>
+<li><strong>Le réseau est gelé.</strong> Le décodeur peut exploiter ses invariances&nbsp;: on sait construire des images très différentes à l’œil et proches pour LPIPS (<a href="https://arxiv.org/abs/1906.03973">Kettunen et al., 2019</a>).</li>
+</ul>
+<p>Aucune de ces distances ne dit si <span class="math inline">\hat x</span> ressemble à une vraie image. C’est ce que mesure un discriminateur.</p>
+</section>
+</section>
+<section id="patchgan" class="level2" data-n="9" data-grand="1">
+<h2 data-n="9" data-grand="1"><span class="num">9</span> PatchGAN</h2>
+<div class="sous-titre seul"><p class="phrase">une perte adverse calculée par patch</p></div>
+<figure class="fig wide" data-fig="logits"><div class="cadre"></div>
+<figcaption>
+<p>Un logit ne dépend que d’un patch de 70×70 pixels, en jaune. Pour une image 256×256, le discriminateur rend ainsi 900 logits au lieu d’un seul, et la carte localise la zone lissée. La teinte d’une case est la part lissée de son patch, et non la sortie d’un réseau entraîné.</p>
+</figcaption>
+</figure>
+<div class="pourquoi">
+<ul>
+<li><strong>Le problème.</strong> L1 et LPIPS mesurent un écart à l’original, pas le réalisme de la reconstruction. Quand la compression a supprimé les hautes fréquences, le décodeur rend donc une texture lissée.</li>
+<li><strong>L’idée.</strong> Ajouter une perte adverse&nbsp;: un discriminateur convolutif apprend à distinguer les images réelles des reconstructions. Il rend un logit par patch de 70×70 pixels, et non un seul pour l’image.</li>
+<li><strong>Ce qu’on y gagne.</strong> Le décodeur synthétise des textures réalistes là où l’information manque. En contrepartie, il faut entraîner un second réseau, de 2,8 millions de paramètres, et les détails ajoutés sont plausibles, mais inventés.</li>
+</ul>
+</div>
+<section id="une-perte-adverse" class="level3">
+<h3>Une perte adverse</h3>
+<p>Un second réseau, le discriminateur <span class="math inline">D_\psi</span>⁠, est entraîné en même temps que l’autoencodeur. Il reçoit une image et rend des <em>logits</em>, des nombres réels&nbsp;: positifs s’il la classe comme réelle, négatifs s’il la classe comme reconstruite. L’autoencodeur est entraîné à obtenir des logits élevés pour ses reconstructions. Avec la hinge loss, celle du code de Stable Diffusion et de VQGAN, un VQ‑VAE entraîné avec ces mêmes pertes, les deux pertes sont</p>
+<div class="cle">
+<p><span class="math display">\mathcal L_D=\tfrac12\,\mathbb E\big[\max(0,1-D_\psi(x))\big]+\tfrac12\,\mathbb E\big[\max(0,1+D_\psi(\hat x))\big],</span><span class="math display">\mathcal L_G=-\mathbb E\big[D_\psi(\hat x)\big]</span></p>
+</div>
+<p>La perte complète de l’autoencodeur réunit alors tous les termes de cette page, où <span class="math inline">\mathcal L_{reg}</span> est la KL, avec <span class="math inline">\lambda_{reg}=10^{-6}</span> (le <span class="math inline">\lambda</span> <a href="#poids-kl">ci-dessus</a>), ou <span class="math inline">\mathcal L_{VQ}</span>⁠, avec <span class="math inline">\lambda_{reg}=1</span>&nbsp;:</p>
+<div class="cle">
+<p><span class="math display">\mathcal L_{rec}=\lVert x-\hat x\rVert_1+\mathrm{LPIPS}(x,\hat x),</span><span class="math display">\mathcal L_{AE}=\mathcal L_{rec}+\lambda_{reg}\,\mathcal L_{reg}+\lambda_{adv}\,\mathcal L_G</span></p>
+</div>
+<figure class="schema wide" data-schema="ae-train"><div class="cadre"></div>
+<figcaption>
+<p>Les deux mises à jour alternent sur chaque batch&nbsp;: la première minimise <span class="math inline">\mathcal L_{AE}</span>, la seconde <span class="math inline">\mathcal L_D</span>.</p>
+</figcaption>
+</figure>
+</section>
+<section id="ce-que-le-discriminateur-estime" class="level3">
+<h3>Ce que le discriminateur estime</h3>
+<p>Le discriminateur optimal compare deux densités, celle des images réelles et celle des reconstructions. Le résultat vaut aussi pour les patchs d’une image.</p>
+<div id="discriminateur-optimal" class="proposition">
+<p><span class="enonce"><strong>Proposition 4.5 (discriminateur optimal).</strong></span> Soit <span class="math inline">p_{\text{réel}}</span> la densité des images réelles et <span class="math inline">p_{\text{rec}}</span> celle des reconstructions, toutes deux strictement positives en <span class="math inline">x</span>⁠. À autoencodeur fixé, le logit optimal est</p>
+<ol type="i">
+<li><p>avec l’entropie croisée, <span class="math inline">\ D^\star(x)=\log\dfrac{p_{\text{réel}}(x)}{p_{\text{rec}}(x)}</span>&nbsp;;</p></li>
+<li><p>avec la hinge loss, <span class="math inline">\ D^\star(x)=+1</span> si <span class="math inline">p_{\text{réel}}(x)&gt;p_{\text{rec}}(x)</span>⁠, et <span class="math inline">-1</span> si <span class="math inline">p_{\text{réel}}(x)&lt;p_{\text{rec}}(x)</span>⁠.</p></li>
+</ol>
+</div>
+<details class="preuve" id="preuve-discriminateur"><summary>
+<span>Démonstration de la proposition 4.5</span><span class="idee">La perte est une intégrale sur les images&nbsp;: on la minimise en chaque point <span class="math inline">x</span> séparément.</span>
+</summary><div class="corps">
+<p>Au point <span class="math inline">x</span>⁠, on note <span class="math inline">u=p_{\text{réel}}(x)</span>⁠, <span class="math inline">r=p_{\text{rec}}(x)</span> et <span class="math inline">D=D_\psi(x)</span>⁠. Le facteur <span class="math inline">\frac12</span> ne change pas le minimum.</p>
+<p><strong>(i) Entropie croisée.</strong> Soit <span class="math inline">s(D)=1/(1+e^{-D})</span> la sigmoïde, de dérivée <span class="math inline">s'=s\,(1-s)</span>⁠.</p>
+<div class="calcul">
+<table class="caption-top">
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">perte en <span class="math inline">\displaystyle x</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-u\log s(D)-r\log\big(1-s(D)\big)</span></td>
+<td style="text-align: left;">définition</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">dérivée en <span class="math inline">\displaystyle D</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =-u\,\big(1-s(D)\big)+r\,s(D)</span></td>
+<td style="text-align: left;"><span class="math inline">s'/s=1-s</span> et <span class="math inline">s'/(1-s)=s</span></td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;"><span class="math inline">\displaystyle s(D^\star)</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\dfrac{u}{u+r}</span></td>
+<td style="text-align: left;">on annule la dérivée, qui est croissante en <span class="math inline">D</span></td>
+</tr>
+<tr class="even">
+<td style="text-align: right;"><span class="math inline">\displaystyle D^\star</span></td>
+<td style="text-align: left;"><span class="math inline">\displaystyle =\log\dfrac{s(D^\star)}{1-s(D^\star)}=\log\dfrac ur</span></td>
+<td style="text-align: left;">réciproque de la sigmoïde</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>(ii) Hinge loss.</strong> La perte en <span class="math inline">x</span> est <span class="math inline">u\max(0,1-D)+r\max(0,1+D)</span>⁠. Elle est affine par morceaux et continue&nbsp;: sa pente vaut <span class="math inline">-u</span> pour <span class="math inline">D&lt;-1</span>⁠, <span class="math inline">r-u</span> entre <span class="math inline">-1</span> et <span class="math inline">1</span>⁠, et <span class="math inline">r</span> pour <span class="math inline">D&gt;1</span>⁠. Le minimum est donc atteint en <span class="math inline">1</span> si <span class="math inline">u&gt;r</span>⁠, et en <span class="math inline">-1</span> si <span class="math inline">u&lt;r</span>⁠.</p>
+</div></details>
+<p>Un aplat lissé, comme la moyenne de la proposition 4.3, est fréquent parmi les reconstructions et rare parmi les images réelles&nbsp;: son logit est négatif, et le gradient de <span class="math inline">\mathcal L_G</span> pousse le décodeur à produire une texture. En revanche, <span class="math inline">D_\psi</span> ne reçoit jamais l’original en regard de sa reconstruction&nbsp;: il évalue le réalisme, pas la fidélité.</p>
+</section>
+<section id="un-logit-par-patch" class="level3">
+<h3>Un logit par patch</h3>
+<p>Le discriminateur est entièrement convolutif&nbsp;: cinq convolutions 4×4, sans couche dense. Sa sortie est donc une carte de logits, dont chacun ne dépend, par les convolutions, que d’un patch de côté <span class="math inline">r</span>⁠, son champ réceptif. Soit <span class="math inline">j</span> l’écart, en pixels de l’image, entre deux positions voisines. En partant de <span class="math inline">r=j=1</span>⁠, une couche de noyau <span class="math inline">k</span> et de pas <span class="math inline">s</span> donne</p>
+<p><span class="math display">r\leftarrow r+(k-1)\,j,</span><span class="math display"> j\leftarrow s\,j</span></p>
+<p>Trois convolutions de pas 2, puis deux de pas 1, donnent successivement <span class="math inline">r=4</span>⁠, 10, 22, 46 et enfin <strong>70 pixels</strong>, avec un patch tous les 8 pixels. Une image 256×256 donne ainsi 30×30 logits, moyennés dans la perte.</p>
+<p><strong>Limiter le champ réceptif est un choix</strong>, justifié dans <a href="https://arxiv.org/abs/1611.07004">pix2pix</a>. La L1 contraint déjà les basses fréquences, donc les couleurs et la composition. Il suffit que le discriminateur évalue les hautes fréquences, qui sont locales. Moyenner les logits revient alors à supposer indépendants deux pixels plus éloignés qu’un patch, une bonne approximation pour une texture. Dans les essais de l’article, un discriminateur sur l’image entière donne même de moins bonnes images que des patchs de 70 pixels, peut-être, selon les auteurs, parce que ce réseau plus profond est plus difficile à entraîner.</p>
+<details class="aparte" id="champ-receptif"><summary>
+<span>Le calcul couche par couche, le cas de MNIST, et une figure à manipuler</span>
+</summary><div class="corps">
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Couche 4×4</th>
+<th style="text-align: right;">Pas <span class="math inline">s</span></th>
+<th style="text-align: right;">Champ réceptif <span class="math inline">r</span></th>
+<th style="text-align: right;">Écart <span class="math inline">j</span></th>
+<th style="text-align: right;">Carte pour 256×256</th>
+<th style="text-align: right;">Carte pour 32×32</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4 px</td>
+<td style="text-align: right;">2 px</td>
+<td style="text-align: right;">128×128</td>
+<td style="text-align: right;">16×16</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">10 px</td>
+<td style="text-align: right;">4 px</td>
+<td style="text-align: right;">64×64</td>
+<td style="text-align: right;">8×8</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">3</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">22 px</td>
+<td style="text-align: right;">8 px</td>
+<td style="text-align: right;">32×32</td>
+<td style="text-align: right;">4×4</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">4</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">46 px</td>
+<td style="text-align: right;">8 px</td>
+<td style="text-align: right;">31×31</td>
+<td style="text-align: right;">3×3</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">5</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><strong>70 px</strong></td>
+<td style="text-align: right;">8 px</td>
+<td style="text-align: right;"><strong>30×30</strong></td>
+<td style="text-align: right;"><strong>2×2</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>C’est l’architecture de mon repo et celle de Stable Diffusion. Sur MNIST, le champ réceptif dépasse l’image&nbsp;: chacun des quatre logits dépend de l’image entière.</p>
+<p><strong>Le choix de 70 pixels.</strong> pix2pix compare quatre tailles sur Cityscapes, par la part de pixels qu’un réseau de segmentation classe correctement dans les images générées. Elle vaut 0,66 avec des patchs de 70 pixels, 0,65 avec 16 pixels et 0,42 avec un discriminateur sur l’image entière. Les patchs de 16 pixels laissent aussi un motif de carreaux dans l’image.</p>
+<figure class="fig wide" data-fig="patchgan-fenetre"><div class="cadre"></div>
+<figcaption>
+<p>À gauche, l’image et le patch d’un logit&nbsp;; à droite, la carte des logits. Avec «&nbsp;moitiés échangées&nbsp;», la composition est fausse, mais 53&nbsp;% des patchs contiennent exactement les mêmes pixels qu’avant&nbsp;: leurs logits ne changent pas.</p>
+</figcaption>
+</figure>
+</div></details>
+</section>
+<section id="stabiliser-lentraînement" class="level3">
+<h3>Stabiliser l’entraînement</h3>
+<p>L’entraînement adverse est instable&nbsp;: un discriminateur trop en avance sur le décodeur lui renvoie un gradient peu informatif, ou qui domine celui de la reconstruction. Trois réglages limitent ce risque.</p>
+<ul>
+<li><strong>La hinge loss.</strong> Son gradient est nul dès qu’un patch est bien classé avec une marge de 1&nbsp;: seuls les patchs encore ambigus entraînent le discriminateur. Avec l’entropie croisée, le gradient ne s’annule jamais, même sur les patchs bien classés.</li>
+<li><strong>Une activation tardive.</strong> Les premières reconstructions diffèrent des images réelles par leurs basses fréquences&nbsp;: un discriminateur les sépare sans rien apprendre des textures. On attend donc que la reconstruction soit correcte&nbsp;: <span class="math inline">k_0=1500</span> itérations pour mon VAE, 500 pour mon VQ‑VAE, 50&nbsp;000 pour celui de Stable Diffusion.</li>
+<li><strong>Un poids adaptatif.</strong> Le gradient du terme adverse change d’échelle avec le discriminateur&nbsp;: un poids fixe ne convient pas à tout l’entraînement. VQGAN mesure donc les deux gradients au même endroit, sur les poids <span class="math inline">G_L</span> de la dernière couche du décodeur, que tout gradient traverse avant le reste du réseau, et ramène celui du terme adverse à la norme de celui de la reconstruction&nbsp;:</li>
+</ul>
+<div class="cle">
+<p><span class="math display">\lambda_{adv}=\frac{\lVert\nabla_{G_L}\mathcal L_{rec}\rVert}{\lVert\nabla_{G_L}\mathcal L_G\rVert+\delta}</span></p>
+</div>
+<p>où <span class="math inline">\delta</span>⁠, petit, évite une division par zéro. Le code officiel multiplie encore ce poids par 0,5 pour le VAE de Stable Diffusion, ce qui laisse la reconstruction dominer.</p>
+<div class="cote">
+<div>
+<div class="algo">
+<p><strong>Algorithme 7&nbsp;: entraîner l’autoencodeur</strong></p>
+<ol type="1">
+<li><strong>pour</strong> <span class="math inline">k=1,2,\dots</span> <strong>faire</strong></li>
+<li><span class="dans"><span class="math inline">x</span>&nbsp;: un batch d’images réelles</span></li>
+<li><span class="dans"><span class="math inline">\hat x=\mathcal D(z)</span>⁠, avec <span class="math inline">z</span> issu de <span class="math inline">\mathcal E(x)</span></span></li>
+<li><span class="dans"><span class="math inline">\mathcal L_{AE}=\mathcal L_{rec}+\lambda_{reg}\,\mathcal L_{reg}</span></span></li>
+<li><span class="dans"><strong>si</strong> <span class="math inline">k\ge k_0</span>⁠, <span class="math inline">\ \mathcal L_{AE}\leftarrow\mathcal L_{AE}+\lambda_{adv}\,\mathcal L_G</span></span></li>
+<li><span class="dans">mise à jour de <span class="math inline">\mathcal E</span> et <span class="math inline">\mathcal D</span> par <span class="math inline">\nabla\mathcal L_{AE}</span></span></li>
+<li><span class="dans"><strong>si</strong> <span class="math inline">k\ge k_0</span>⁠, mise à jour de <span class="math inline">D_\psi</span> par <span class="math inline">\nabla\mathcal L_D\big(x,\mathrm{sg}[\hat x]\big)</span></span></li>
+<li><strong>fin pour</strong></li>
+</ol>
+</div>
+</div>
+<div>
+<p>Les pertes du discriminateur, puis le poids adaptatif de la ligne 5&nbsp;:</p>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/train_vqvae.py#L22-L24"><code>stable_diffusion/train_vqvae.py</code> <span>lignes 22 à 24</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>loss_real <span class="op">=</span> torch.mean(F.relu(<span class="fl">1.0</span> <span class="op">-</span> logits_real))</span>
+<span>loss_fake <span class="op">=</span> torch.mean(F.relu(<span class="fl">1.0</span> <span class="op">+</span> logits_fake))</span>
+<span><span class="cf">return</span> <span class="fl">0.5</span> <span class="op">*</span> (loss_real <span class="op">+</span> loss_fake)</span></code></pre></div></div>
+<div class="extrait"><a class="source" href="https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/stable_diffusion/train_vqvae.py#L31-L34"><code>stable_diffusion/train_vqvae.py</code> <span>lignes 31 à 34</span></a><div class="sourceCode"><pre class="sourceCode python"><code class="sourceCode python"><span>nll_grads <span class="op">=</span> torch.autograd.grad(nll_loss, last_layer, retain_graph<span class="op">=</span><span class="va">True</span>)[<span class="dv">0</span>]</span>
+<span>generator_grads <span class="op">=</span> torch.autograd.grad(generator_loss, last_layer, retain_graph<span class="op">=</span><span class="va">True</span>)[<span class="dv">0</span>]</span>
+<span>lambda_generator_adapt <span class="op">=</span> torch.norm(nll_grads) <span class="op">/</span> (torch.norm(generator_grads) <span class="op">+</span> <span class="fl">1e-4</span>)</span>
+<span><span class="cf">return</span> torch.clamp(lambda_generator_adapt, <span class="fl">0.0</span>, <span class="fl">1e4</span>).detach()</span></code></pre></div></div>
+</div>
+</div>
+<details class="aparte"><summary>
+<span>Le gradient de chaque perte, et pourquoi celle du décodeur est <span class="math inline">-D_\psi</span></span>
+</summary><div class="corps">
+<p>Au début, les reconstructions sont faciles à reconnaître et <span class="math inline">D_\psi(\hat x)</span> est très négatif. La perte d’origine des GAN, <span class="math inline">\log(1-s(D))</span> avec <span class="math inline">s</span> la sigmoïde, a alors un gradient presque nul. On utilise donc <span class="math inline">-D</span>⁠, de gradient constant, ou <span class="math inline">-\log s(D)</span> avec l’entropie croisée. Ici, <span class="math inline">D</span> est le logit d’un patch reconstruit&nbsp;:</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Gradient, en valeur absolue</th>
+<th style="text-align: left;">Formule</th>
+<th style="text-align: right;"><span class="math inline">D=-3</span></th>
+<th style="text-align: right;"><span class="math inline">D=0</span></th>
+<th style="text-align: right;"><span class="math inline">D=3</span></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">Discriminateur, entropie croisée</td>
+<td style="text-align: left;"><span class="math inline">s(D)</span></td>
+<td style="text-align: right;">0,05</td>
+<td style="text-align: right;">0,50</td>
+<td style="text-align: right;">0,95</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Discriminateur, hinge</td>
+<td style="text-align: left;"><span class="math inline">1</span> si <span class="math inline">D&gt;-1</span>⁠, sinon <span class="math inline">0</span></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Décodeur, <span class="math inline">\log(1-s(D))</span></td>
+<td style="text-align: left;"><span class="math inline">s(D)</span></td>
+<td style="text-align: right;"><strong>0,05</strong></td>
+<td style="text-align: right;">0,50</td>
+<td style="text-align: right;">0,95</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Décodeur, <span class="math inline">-\log s(D)</span></td>
+<td style="text-align: left;"><span class="math inline">1-s(D)</span></td>
+<td style="text-align: right;">0,95</td>
+<td style="text-align: right;">0,50</td>
+<td style="text-align: right;">0,05</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Décodeur, <span class="math inline">-D</span></td>
+<td style="text-align: left;"><span class="math inline">1</span></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Dans mon repo, le VAE utilise l’entropie croisée et <span class="math inline">-\log s(D)</span>⁠, avec un poids fixe de 0,5&nbsp;; le VQ‑VAE utilise la hinge loss, <span class="math inline">-D</span> et le poids adaptatif.</p>
+</div></details>
+</section>
+<section id="aucun-terme-ne-suffit-seul" class="level3">
+<h3>Aucun terme ne suffit seul</h3>
+<p>Chaque terme de la perte contraint ce qu’un autre laisse passer&nbsp;:</p>
+<div class="tableau">
+<table class="caption-top">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Terme</th>
+<th style="text-align: left;">Ce qu’il contraint</th>
+<th style="text-align: left;">Ce qu’il laisse passer</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">L1</td>
+<td style="text-align: left;">les basses fréquences&nbsp;: couleurs, composition</td>
+<td style="text-align: left;">son minimum, la médiane, n’a pas de texture</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">LPIPS</td>
+<td style="text-align: left;">la présence des mêmes motifs locaux que l’original</td>
+<td style="text-align: left;">un écart de luminosité&nbsp;; un compromis entre textures plausibles</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">Adverse, par patch</td>
+<td style="text-align: left;">le réalisme des hautes fréquences</td>
+<td style="text-align: left;">une texture ou une composition différentes de l’original</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>L’équilibre adverse reste fragile, et ses pertes ne décroissent pas de façon monotone&nbsp;: on suit plutôt la <a href="debruiter.html#fid">FID</a> entre originaux et reconstructions.</p>
+</section>
+</section>
+<section id="a-retenir" class="level2 retenir">
+<h2>À retenir</h2>
+<ul>
+<li><strong>Diffusion latente</strong>&nbsp;: un autoencodeur gelé encode l’image en un latent 4×64×64, 48 fois plus petit. La diffusion n’apprend que la distribution de ce latent.</li>
+<li><strong>VAE</strong>&nbsp;: <span class="math inline">z=\mu+\sigma\odot\varepsilon</span>⁠, avec une KL de poids <span class="math inline">10^{-6}</span>⁠, donc un encodeur presque déterministe. On divise ensuite le latent par son écart-type&nbsp;: <span class="math inline">\times\,0{,}18215</span> pour Stable Diffusion.</li>
+<li><strong>VQ‑VAE</strong>&nbsp;: <span class="math inline">z_e</span> est remplacé par le plus proche vecteur du codebook. Le gradient contourne l’argmin (straight-through), et deux pertes rapprochent codebook et encodeur.</li>
+<li><strong>L2</strong>&nbsp;: son minimum est <span class="math inline">\mathbb E[x\mid z]</span>⁠, une image lissée. Une image nette et plausible a une erreur deux fois plus grande.</li>
+<li><strong>LPIPS</strong>&nbsp;: l’écart au carré entre features de VGG16 normalisées sur les canaux, à cinq couches, avec un poids par canal ajusté sur des jugements humains.</li>
+<li><strong>PatchGAN</strong>&nbsp;: un logit par patch de 70×70 pixels. Le discriminateur compare la densité des images réelles à celle des reconstructions, et force le décodeur à produire des textures.</li>
+</ul>
+</section>
+<div class="suivant">
+<p>La diffusion se fait maintenant dans un latent, pour un coût bien plus faible qu’en pixels. <a href="controle.html">La page suivante</a> permet de choisir ce que l’on génère, en conditionnant le débruiteur par un texte.</p>
+</div>
+<section id="sources" class="level2">
+<h2>Sources</h2>
+<ul>
+<li><a href="https://arxiv.org/abs/2112.10752">Rombach et al., 2021</a>&nbsp;: la diffusion latente. La section 4.1 compare les facteurs de réduction, l’annexe G donne la régularisation et l’échelle du latent. Les poids et les facteurs d’échelle viennent de leurs configurations publiées. La part des bits imperceptibles est donnée par la section 4.3 de <a href="https://arxiv.org/abs/2006.11239">DDPM</a>.</li>
+<li><a href="https://arxiv.org/abs/1312.6114">Kingma et Welling, 2013</a>, pour le VAE, <a href="https://arxiv.org/abs/1711.00937">van den Oord et al., 2017</a>, pour le VQ‑VAE, et <a href="https://arxiv.org/abs/2012.09841">Esser et al., 2020</a> (VQGAN), pour le poids adaptatif.</li>
+<li><a href="https://arxiv.org/abs/1801.03924">Zhang et al., 2018</a>&nbsp;: LPIPS. Les accords avec les participants viennent du tableau 5. <a href="https://arxiv.org/abs/1611.07004">Isola et al., 2016</a> (pix2pix)&nbsp;: PatchGAN, section 3.2.2 et tableau 3.</li>
+<li><a href="https://lilianweng.github.io/posts/2018-08-12-vae/">From autoencoder to beta‑VAE</a>, de Lilian Weng.</li>
+</ul>
+</section>
+    <nav class="voisines" aria-label="Questions voisines">
+      <a class="avant" href="reseau.html" rel="prev"><span>Question 3</span><b>Quelle architecture de débruiteur ?</b></a>
+      <a class="apres" href="controle.html" rel="next"><span>Question 5</span><b>Comment conditionner la génération ?</b></a>
+      <a class="vers-carte" href="index.html#carte=latent">Revoir ces idées sur la carte</a>
+    </nav>
+  </main>
+</div>
+<script type="module" src="assets/js/site.js" onerror="relancer(this.src)"></script>
+
+
+</body></html>
