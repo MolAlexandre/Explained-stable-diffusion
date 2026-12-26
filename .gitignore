@@ -1,0 +1,10 @@
+.quarto/
+essais/
+__pycache__/
+node_modules/
+.DS_Store
+*.pt
+*.lum
+
+/.quarto/
+**/*.quarto_ipynb

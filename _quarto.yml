@@ -1,0 +1,29 @@
+project:
+  type: default
+  output-dir: docs
+  render: ["*.qmd"]
+  resources: ["/assets/**", ".nojekyll"]
+
+lang: fr
+shortcodes: [_extensions/blocs/raccourcis.lua]
+filters: [_extensions/blocs/typo.lua]
+execute: { enabled: false }
+
+# Dépôt de référence, figé sur un commit pour que les numéros de ligne restent justes.
+depot: https://github.com/MolAlexandre/diffusion_models
+depot-ref: https://github.com/MolAlexandre/diffusion_models/blob/56de0106b0b4cbf88ba6b21a51582258cd923c4e/
+
+format:
+  html:
+    template: _gabarit.html
+    minimal: true
+    theme: none
+    toc: true
+    toc-depth: 2
+    section-divs: true
+    html-math-method: { method: katex, url: "https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/" }   # version figée
+    highlight-style: none
+    code-copy: false
+    anchor-sections: false
+    smooth-scroll: false
+    email-obfuscation: none

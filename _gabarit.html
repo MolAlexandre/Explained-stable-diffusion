@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="$lang$" data-ref="$depot-ref$">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$if(accueil)$$pagetitle$$else$$pagetitle$ · Diffusion$endif$</title>
+$if(description)$<meta name="description" content="$description$">
+<meta property="og:description" content="$description$">$endif$
+<meta property="og:title" content="$pagetitle$">
+<meta property="og:site_name" content="Diffusion">
+<meta name="theme-color" content="#edf1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#111714" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="$racine$assets/img/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="$racine$assets/css/polices.css">
+<link rel="stylesheet" href="$racine$assets/css/palette.css">
+<link rel="stylesheet" href="$racine$assets/css/site.css">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="$racine$assets/fonts/averia-serif-libre-400.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="$racine$assets/fonts/literata.woff2">
+$if(accueil)$<link rel="stylesheet" href="$racine$assets/css/carte.css">
+<script type="module" src="$racine$assets/js/carte.js"></script>$else$<link rel="preload" as="font" type="font/woff2" crossorigin href="$racine$assets/fonts/alegreya-sans-400.woff2">
+<link rel="stylesheet" href="$racine$assets/css/hauteurs.css">
+<link rel="modulepreload" href="$racine$assets/js/theme/page.js">
+<link rel="modulepreload" href="$racine$assets/js/theme/place.js">
+<link rel="modulepreload" href="$racine$assets/js/theme/preuve.js">
+<link rel="modulepreload" href="$racine$assets/js/theme/maths.js">
+<link rel="modulepreload" href="$racine$assets/js/theme/ponctuation.js">
+$for(precharges)$<link rel="modulepreload" href="$racine$assets/js/$precharges$">
+$endfor$
+<script type="module" src="$racine$assets/js/bruit.js"></script>$endif$
+<link rel="modulepreload" href="$racine$assets/js/blocs.js">
+<script>function relancer(u,n){n=n||0;try{if(n>5||Date.now()-(sessionStorage.getItem("relance")||0)<3e4)return}catch(e){return}setTimeout(function(){fetch(u,{cache:"reload"}).then(function(r){if(!r.ok)throw 0;sessionStorage.setItem("relance",Date.now());location.reload()}).catch(function(){relancer(u,n+1)})},500*Math.pow(2,n))}</script>
+<script>(function(d){d.classList.add("js");try{var t=localStorage.getItem("theme");if(t)d.dataset.theme=t}catch(e){}})(document.documentElement)</script>
+$if(accueil)$$elseif(math)$<link rel="stylesheet" href="$racine$assets/katex/katex.min.css">
+<script defer src="$racine$assets/katex/katex.min.js" onerror="relancer(this.src)"></script>
+<script>formulesBrutes=setTimeout(function(){document.documentElement.classList.add("brut")},9000)</script>$endif$
+$for(header-includes)$
+$header-includes$
+$endfor$
+</head>
+<body class="$if(accueil)$accueil$else$chapitre$endif$">
+<a class="saut" href="#contenu">Aller au contenu</a>
+<header class="entete">
+  <div class="barre">
+    <a class="marque" href="$racine$index.html" title="Retour à la carte">Diffusion</a>
+    <button type="button" class="ouvre-pages" popovertarget="pages">$if(numero)$<i class="num">$numero$</i>$court$$else$Les sept pages$endif$</button>
+    <nav id="pages" popover aria-label="Les sept pages">
+$for(pages)$      <a href="$racine$$pages.id$.html"$if(pages.ici)$ aria-current="page"$endif$><i class="num">$pages.n$</i>$pages.court$</a>
+$endfor$    </nav>
+    <a class="depot" href="$depot$">Code</a>
+    <button type="button" class="theme" aria-label="Passer du clair au sombre"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<noscript><p class="sans-js">Les schémas et les équations sont dessinés par JavaScript. Sans lui, tout le texte reste lisible et les équations s’affichent en LaTeX.</p></noscript>
+$if(accueil)$
+<main id="contenu">
+$body$
+</main>
+$else$
+$if(niveau)$<div class="bandeau" aria-hidden="true"><canvas class="bruit" data-t="$niveau$" data-depuis="$niveauavant$" data-duree="1200" data-bande data-grain="1"></canvas><p class="niveau"><i>x<sub>t</sub></i>, <i>t</i> = <span data-bruit-t>$niveau$</span></p></div>$endif$
+<div class="plan">
+  <aside class="repere">
+$if(repere)$    <nav aria-label="Dans cette page">
+$repere$
+    </nav>
+    <button type="button" class="lien ouvrir-preuves" hidden>Ouvrir les démonstrations</button>$endif$
+  </aside>
+  <main id="contenu">
+    <header class="tete">
+      <h1>$if(question)$$question$$else$$title$$endif$</h1>
+      $if(description)$<p class="chapeau">$description$</p>$endif$
+      <ul class="fiche">
+        $if(fichiers)$<li><b>Mon code</b> $for(fichiers)$<a href="$depot-ref$$fichiers.chemin$" title="$fichiers.chemin$">$fichiers.nom$</a>$sep$, $endfor$</li>$elseif(etude)$<li><b>Mon code</b> étudié, pas encore codé</li>$endif$
+        $if(papier)$<li><b>Papiers</b> $for(papier)$<a href="$it.url$">$it.nom$</a>$sep$, $endfor$</li>$endif$
+        <li class="etroit"><button type="button" class="lien ouvrir-preuves" hidden>Ouvrir les démonstrations</button></li>
+      </ul>
+$if(idees)$      <nav class="idees" aria-label="Les idées de cette page">
+$for(idees)$        <a href="#$idees.id$"><b class="num">$idees.n$</b> $idees.nom$</a>
+$endfor$      </nav>$endif$
+    </header>
+$body$
+    <nav class="voisines" aria-label="Questions voisines">
+      $if(avant)$<a class="avant" href="$racine$$avant.id$.html" rel="prev"><span>Question $avant.n$</span><b>$avant.question$</b></a>$endif$
+      $if(apres)$<a class="apres" href="$racine$$apres.id$.html" rel="next"><span>Question $apres.n$</span><b>$apres.question$</b></a>$endif$
+      <a class="vers-carte" href="$racine$index.html$if(page)$#carte=$page$$endif$">Revoir ces idées sur la carte</a>
+    </nav>
+  </main>
+</div>
+$endif$
+<script type="module" src="$racine$assets/js/site.js" onerror="relancer(this.src)"></script>
+</body>
+</html>
