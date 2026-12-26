@@ -1,0 +1,735 @@
+---
+title: "Échantillonner"
+description: "DDPM évalue le réseau 1000 fois par image. DDIM réduit ce nombre à quelques dizaines, sans réentraînement, par un processus non markovien de mêmes marginales. On montre ensuite que DDIM est le schéma d'Euler d'une équation différentielle définie par le score, que des solvers d'ordre supérieur intègrent en 15 à 20 évaluations."
+page: echantillonner
+racine: ""
+repo: [ddim/noise_scheduler.py, samplers/sde.py, samplers/ode.py, samplers/dpm_solver.py, samplers/base.py]
+papier: [{ nom: "DDIM, 2020", url: "https://arxiv.org/abs/2010.02502" }, { nom: "Score et SDE, 2020", url: "https://arxiv.org/abs/2011.13456" }, { nom: "DPM‑Solver, 2022", url: "https://arxiv.org/abs/2206.00927" }]
+---
+
+## DDIM {#ddim n="3" grand="1"}
+
+{{< figure sauts "Deux samplers partent du même bruit $x_T$, avec le même réseau. Dans une colonne, ils ont fait le même nombre d'évaluations du réseau. Après 20 évaluations, DDIM, ici avec 20 timesteps, a atteint l'image $x_0$ ; DDPM, qui passe par tous les timesteps, n'en est qu'à $x_{980}$." >}}
+
+::: pourquoi
+- **Le problème.** DDPM évalue le réseau 1000 fois par image, une fois par timestep. Avec moins de timesteps, les transitions inverses ne sont plus presque gaussiennes, et la qualité des images chute.
+- **L'idée.** L'entraînement ne fait intervenir que la loi de $x_t$ sachant $x_0$. On construit donc un autre processus, non markovien, qui conserve ces lois et dont la génération peut être déterministe.
+- **Ce qu'on y gagne.** Une image demande 20 à 100 évaluations au lieu de 1000, sans réentraîner le réseau. Le bruit initial $x_T$ détermine alors l'image.
+:::
+
+### Ce que l'entraînement impose
+
+Le réseau $\varepsilon_\theta$ de la [page précédente](debruiter.html#mse) minimise
+
+$$\mathcal L_{simple}=\mathbb E_{t,x_0,\varepsilon}\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2,\qquad x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$$
+
+À $t$ fixé, cette erreur ne dépend que de la loi du couple $(x_0,x_t)$, donc de $q(x_0)$ et de $q(x_t\mid x_0)$. La transition $q(x_t\mid x_{t-1})$ n'y figure pas. On cherche donc un autre processus, de mêmes lois $q(x_t\mid x_0)$, qui supporte de plus grandes transitions.
+
+### Une famille de processus de mêmes lois
+
+DDPM est défini par ses transitions $q(x_t\mid x_{t-1})$, dont on déduit le posterior. La famille DDIM est définie dans l'autre sens : on fixe la loi de $x_T$ sachant $x_0$, puis on choisit les posteriors,
+
+$$q_\sigma(x_{1:T}\mid x_0)=q_\sigma(x_T\mid x_0)\prod_{t=2}^{T}q_\sigma(x_{t-1}\mid x_t,x_0)$$
+
+{{< schema ddim-famille "En haut, DDPM est défini par ses transitions, de $x_0$ à $x_T$. En bas, la famille DDIM est définie par ses posteriors : $x_T$ sachant $x_0$, puis chaque état sachant $x_0$ et l'état plus bruité." >}}
+
+On cherche $x_r$, pour $r<t$ quelconque, comme combinaison linéaire de $x_t$ et de $x_0$, plus un bruit indépendant d'écart-type $\sigma$. La moyenne et la variance de $q(x_r\mid x_0)$ fixent les deux coefficients.
+
+:::: {.proposition #famille-ddim}
+**Proposition 2.1 (famille DDIM).** On note $a_t=\sqrt{\bar\alpha_t}$ et $s_t=\sqrt{1-\bar\alpha_t}$.
+
+(i) Soit $r<t$, $0\le\sigma\le s_r$, et $x_t=a_tx_0+s_t\varepsilon$, où $\varepsilon\sim\mathcal N(0,I)$ est indépendant de $x_0$. Soit $z\sim\mathcal N(0,I)$ indépendant de $(x_0,\varepsilon)$. On pose
+
+::: cle
+$$x_r=a_r\,x_0+\sqrt{s_r^2-\sigma^2}\;\frac{x_t-a_tx_0}{s_t}+\sigma z$$
+:::
+
+Alors, sachant $x_0$, $x_r$ suit la loi $\mathcal N(a_rx_0,\,s_r^2I)$. C'est la seule combinaison $u\,x_t+v\,x_0+\sigma z$, avec $u\ge0$, qui suive cette loi pour tout $x_0$.
+
+(ii) Soit $q_\sigma$ le processus défini par $q_\sigma(x_T\mid x_0)=\mathcal N(a_Tx_0,s_T^2I)$, puis, de $t=T$ à $2$, par la transition (i) avec $r=t-1$, un écart-type $0\le\sigma_t\le s_{t-1}$ et un bruit $z_t$ indépendant de $x_0,x_t,\dots,x_T$. Alors $q_\sigma(x_t\mid x_0)=q(x_t\mid x_0)$ pour tout $t\ge1$.
+::::
+
+::: {.preuve .ouverte #preuve-famille-ddim titre="Démonstration de la proposition 2.1" idee="On impose la moyenne et la variance de $x_r$ : deux équations pour deux coefficients. Le résultat se propage ensuite de $T$ à 1."}
+**1. Le point (i).** On reporte $x_t$ dans la combinaison cherchée.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_r$ | $=u\,(a_tx_0+s_t\varepsilon)+v\,x_0+\sigma z$ | forme fermée de $x_t$ |
+|  | $=(u\,a_t+v)\,x_0+u\,s_t\,\varepsilon+\sigma z$ | on regroupe |
+:::
+
+Sachant $x_0$, c'est une gaussienne de moyenne $(ua_t+v)\,x_0$ et de variance $u^2s_t^2+\sigma^2$, car $\varepsilon$ et $z$ sont indépendants. On impose la moyenne $a_rx_0$ et la variance $s_r^2$ :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $u^2s_t^2+\sigma^2=s_r^2$ | $\Rightarrow\ u=\dfrac{\sqrt{s_r^2-\sigma^2}}{s_t}$ | seule racine avec $u\ge0$ |
+| $u\,a_t+v=a_r$ | $\Rightarrow\ v=a_r-u\,a_t$ | on isole $v$ |
+:::
+
+En reportant, $x_r=u\,x_t+(a_r-u\,a_t)\,x_0+\sigma z=a_rx_0+u\,(x_t-a_tx_0)+\sigma z$.
+
+**2. Le point (ii).** On procède par récurrence descendante. Pour $t=T$, c'est la définition. Supposons $q_\sigma(x_t\mid x_0)=\mathcal N(a_tx_0,s_t^2I)$, et posons $\varepsilon=(x_t-a_tx_0)/s_t$. Sachant $x_0$, $\varepsilon$ suit la loi $\mathcal N(0,I)$ : il est donc indépendant de $x_0$, et $z_t$ est indépendant de $(x_0,\varepsilon)$. Le point (i) donne $q_\sigma(x_{t-1}\mid x_0)=\mathcal N(a_{t-1}x_0,s_{t-1}^2I)$.
+:::
+
+### Le modèle et son entraînement
+
+À la génération, $x_0$ est inconnue. On approche donc $q_\sigma(x_r\mid x_t,x_0)$ par $p_\theta(x_r\mid x_t)$, la même gaussienne où $x_0$ est remplacée par l'estimation que donne le réseau, $\hat x_0=(x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon_\theta)/\sqrt{\bar\alpha_t}$. La fraction de la proposition 2.1 est alors égale à $\varepsilon_\theta(x_t,t)$, et la transition du modèle s'écrit
+
+::: cle
+$$x_r=\underbrace{\sqrt{\bar\alpha_r}\;\hat x_0}_{\text{image estimée}}+\underbrace{\sqrt{1-\bar\alpha_r-\sigma^2}\;\varepsilon_\theta(x_t,t)}_{\text{bruit prédit}}+\underbrace{\sigma z}_{\text{bruit ajouté}}$$
+:::
+
+On estime l'image, puis on la bruite jusqu'au timestep $r$. La variance $1-\bar\alpha_r$ se partage entre le bruit prédit et un nouveau bruit, de variance $\sigma^2$. Il reste à vérifier que ce modèle s'entraîne comme celui de DDPM.
+
+::: {.proposition #meme-entrainement}
+**Proposition 2.2 (même entraînement).** Soit $q_\sigma$ le processus de la proposition 2.1, avec $\sigma_t>0$ pour $t\ge2$. Soit $p_\theta$ le modèle ci-dessus, de $x_T\sim\mathcal N(0,I)$ à $x_1$, puis $p_\theta(x_0\mid x_1)=\mathcal N(\hat x_0,\sigma_1^2I)$, avec $\sigma_1>0$. Il existe des poids $w_t>0$ et une constante $C$, indépendants de $\theta$, tels que
+
+$$-\mathbb E_{x_0}\big[\mathrm{ELBO}_\sigma(x_0)\big]=\sum_{t=1}^{T}w_t\;\mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2+C$$
+:::
+
+::: {.preuve #preuve-meme-entrainement titre="Démonstration de la proposition 2.2" idee="À $x_t$ fixé, la moyenne de $q_\sigma$ est affine en $\varepsilon$, et celle du modèle est la même fonction de $\varepsilon_\theta$ : leur écart est proportionnel à $\varepsilon-\varepsilon_\theta$."}
+**1. L'ELBO.** $q_\sigma$ et $p_\theta$ se factorisent tous deux de $T$ vers 0. La décomposition de la [proposition 1.6](debruiter.html#decomposition) s'obtient donc directement, avec $q_\sigma(x_{t-1}\mid x_t,x_0)$ comme cible.
+
+**2. Les moyennes.** Par la proposition 2.1, $x_t=a_tx_0+s_t\varepsilon$, avec $\varepsilon\sim\mathcal N(0,I)$ indépendant de $x_0$. On note $\mu_\sigma$ et $\mu_\theta$ les moyennes de $q_\sigma(x_{t-1}\mid x_t,x_0)$ et de $p_\theta(x_{t-1}\mid x_t)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mu_\sigma$ | $=a_{t-1}x_0+\sqrt{s_{t-1}^2-\sigma_t^2}\;\varepsilon$ | $(x_t-a_tx_0)/s_t=\varepsilon$ |
+| | $=\dfrac{a_{t-1}}{a_t}(x_t-s_t\varepsilon)+\sqrt{s_{t-1}^2-\sigma_t^2}\;\varepsilon$ | $x_0=(x_t-s_t\varepsilon)/a_t$ |
+| | $=\dfrac{x_t}{\sqrt{\alpha_t}}-\kappa_t\,\varepsilon$ | $a_{t-1}/a_t=1/\sqrt{\alpha_t}$, et $\kappa_t=\dfrac{s_t}{\sqrt{\alpha_t}}-\sqrt{s_{t-1}^2-\sigma_t^2}$ |
+| $\mu_\theta$ | $=\dfrac{x_t}{\sqrt{\alpha_t}}-\kappa_t\,\varepsilon_\theta$ | même calcul avec $\hat x_0$ |
+| $\lVert\mu_\sigma-\mu_\theta\rVert^2$ | $=\kappa_t^2\,\lVert\varepsilon-\varepsilon_\theta\rVert^2$ | on soustrait |
+:::
+
+**3. La divergence.** Les deux variances valent $\sigma_t^2$. Le lemme 1.8 donne donc $w_t=\kappa_t^2/(2\sigma_t^2)$ pour $t\ge2$. Ce poids est strictement positif, car $\frac{s_t^2}{\alpha_t}=\frac1{\alpha_t}-\bar\alpha_{t-1}>1-\bar\alpha_{t-1}\ge s_{t-1}^2-\sigma_t^2$.
+
+**4. Le terme $t=1$.** $-\log p_\theta(x_0\mid x_1)=\frac{1}{2\sigma_1^2}\lVert x_0-\hat x_0\rVert^2+C$, et $x_0-\hat x_0=-\frac{s_1}{\sqrt{\alpha_1}}(\varepsilon-\varepsilon_\theta)$, d'où $w_1=\frac{s_1^2}{2\sigma_1^2\alpha_1}$.
+:::
+
+Seuls les poids dépendent de $\sigma$. À chaque $t$, l'optimum reste $\mathbb E[\varepsilon\mid x_t]$ ([proposition 1.11](debruiter.html#esperance-conditionnelle)) : un réseau entraîné pour DDPM convient donc à toute la famille. Le cas $\sigma=0$, où les poids divergent, est justifié dans la partie [Score](#score).
+
+### Le rôle de $\sigma$
+
+On écrit $\sigma=\eta\,\sigma_{\text{DDPM}}$, avec $0\le\eta\le1$ et $\sigma_{\text{DDPM}}^2=\frac{1-\bar\alpha_r}{1-\bar\alpha_t}\big(1-\frac{\bar\alpha_t}{\bar\alpha_r}\big)$, qui vaut $\tilde\beta_t$ si $r=t-1$.
+
+- **$\eta=1$** : on retrouve DDPM (proposition 2.3).
+- **$\eta=0$** : c'est **DDIM**. La transition est déterministe, et $x_T$ détermine l'image. Le bruit prédit porte alors toute la variance $1-\bar\alpha_r$ : supprimer $\sigma z$ ne la réduit pas. En parcourant les timesteps dans l'autre sens, on retrouve approximativement le $x_T$ d'une image réelle (*inversion DDIM*).
+
+::: {.proposition #cas-ddpm}
+**Proposition 2.3 (DDPM comme cas particulier).** On suppose que $x_0$ n'est pas constante.
+
+(i) Soit $1\le r<t$. Avec $\sigma=\sigma_{\text{DDPM}}$, la transition de la proposition 2.1 est le posterior $q(x_r\mid x_t,x_0)$ de DDPM.
+
+(ii) Sous $q_\sigma$, la suite $x_0,\dots,x_T$ est une chaîne de Markov si et seulement si $\sigma_t^2=\tilde\beta_t$ pour tout $t\ge2$. Le processus est alors celui de DDPM.
+:::
+
+::: {.preuve #preuve-eta titre="Démonstration de la proposition 2.3" idee="Deux gaussiennes de même forme sont égales si leurs coefficients le sont. Le processus est markovien quand $x_0$ disparaît de $q_\sigma(x_t\mid x_{t-1},x_0)$."}
+**1. Le posterior.** On pose $A=\bar\alpha_t/\bar\alpha_r$. Sachant $x_r$, $x_t$ suit la loi $\mathcal N(\sqrt A\,x_r,(1-A)I)$ ([fin de la preuve de la proposition 1.2](debruiter.html#preuve-forme-fermee)). La [proposition 1.7](debruiter.html#posterieur) vaut donc avec $A$ et $\bar\alpha_r$ à la place de $\alpha_t$ et $\bar\alpha_{t-1}$. La variance est $\frac{s_r^2}{s_t^2}(1-A)=\sigma_{\text{DDPM}}^2$, et les coefficients sont $\frac{\sqrt A\,s_r^2}{s_t^2}$ devant $x_t$ et $\frac{a_r(1-A)}{s_t^2}$ devant $x_0$.
+
+**2. Les coefficients $u$ et $v$.** On porte $\sigma=\sigma_{\text{DDPM}}$ dans la preuve de la proposition 2.1.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $s_r^2-\sigma^2$ | $=s_r^2\,\dfrac{s_t^2-1+A}{s_t^2}$ | $s_r^2/s_t^2$ en facteur |
+| | $=s_r^2\,\dfrac{A-\bar\alpha_t}{s_t^2}$ | $s_t^2=1-\bar\alpha_t$ |
+| | $=\dfrac{A\,s_r^4}{s_t^2}$ | $\bar\alpha_t=A\,\bar\alpha_r$ |
+| $u$ | $=\dfrac{\sqrt A\,s_r^2}{s_t^2}$ | racine, puis on divise par $s_t$ |
+| $v$ | $=a_r\,\dfrac{s_t^2-A\,s_r^2}{s_t^2}$ | $v=a_r-u\,a_t$ et $a_t=\sqrt A\,a_r$ |
+| | $=\dfrac{a_r(1-A)}{s_t^2}$ | $1-\bar\alpha_t-A+\bar\alpha_t=1-A$ |
+:::
+
+Ce sont les coefficients du point 1.
+
+**3. Le point (ii).** Sachant $x_0$, le couple $(x_{t-1},x_t)$ est gaussien, de covariance $u\,s_t^2I$. Donc
+
+$$\mathbb E[x_t\mid x_{t-1},x_0]=a_tx_0+\frac{u\,s_t^2}{s_{t-1}^2}\,(x_{t-1}-a_{t-1}x_0)$$
+
+Le coefficient de $x_0$ est nul si et seulement si $u=\sqrt{\alpha_t}\,s_{t-1}^2/s_t^2$, c'est-à-dire $\sigma_t^2=\tilde\beta_t$ d'après le point 2, car $u$ décroît strictement avec $\sigma_t$. Sinon, $x_t$ dépend encore de $x_0$ sachant $x_{t-1}$. Réciproquement, si $\sigma_t^2=\tilde\beta_t$ pour tout $t\ge2$, $q_\sigma$ et DDPM ont la même loi de $x_T$ et les mêmes posteriors : c'est la même chaîne.
+:::
+
+{{< figure lisse "Deux samplers partent du même $x_T$ (point jaune), avec le débruiteur exact d'un mélange de deux gaussiennes. En bleu, la densité de $x_t$, qui est la même pour les deux. DDIM suit une seule trajectoire, régulière. DDPM en suit une autre à chaque tirage du bruit." >}}
+
+### Sauter des timesteps {#sauter}
+
+La transition du modèle est définie pour tout $r<t$. On remplace donc $\{1,\dots,T\}$ par une sous-suite $\tau_1<\dots<\tau_S=T$, et l'on n'évalue le réseau qu'à ces timesteps, déjà vus à l'entraînement. Le nombre d'évaluations (*number of function evaluations*, NFE) passe de $T$ à $S$.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 3 : échantillonnage DDIM**
+
+1. $x_{\tau_S}\sim\mathcal N(0,I)$
+2. **pour** $t=\tau_S,\dots,\tau_1$ **faire**
+3. [$r$ : le timestep suivant, ou 0 si $t=\tau_1$]{.dans}
+4. [$\hat\varepsilon=\varepsilon_\theta(x_t,t)$]{.dans}
+5. [$\hat x_0=\big(x_t-\sqrt{1-\bar\alpha_t}\,\hat\varepsilon\big)/\sqrt{\bar\alpha_t}$]{.dans}
+6. [$\sigma=\eta\,\sigma_{\text{DDPM}}$, $\ z\sim\mathcal N(0,I)$]{.dans}
+7. [$x_r=\sqrt{\bar\alpha_r}\,\hat x_0+\sqrt{1-\bar\alpha_r-\sigma^2}\,\hat\varepsilon+\sigma z$]{.dans}
+8. **fin pour**
+9. **renvoyer** $x_0$
+:::
+::::
+:::: {}
+La dernière transition mène à $r=0$, où $\bar\alpha_0=1$. Alors $\sigma=0$ et $x_0=\hat x_0$. La valeur $\bar\alpha_0$ n'est pas dans `alpha_cumprod` : il faut l'ajouter.
+
+Le code ci-dessous réalise les lignes 5 à 7. Borner $\hat x_0$ dans $[-1,1]$ stabilise la génération en pixels, mais il faut alors recalculer $\hat\varepsilon$, sinon $\hat x_0$ et $\hat\varepsilon$ ne décrivent plus le même $x_t$. Un latent n'est pas borné, donc `clip=False` dans ce cas.
+::::
+:::::
+
+{{< code ddim/noise_scheduler.py 20-37 >}}
+
+### Pourquoi DDIM supporte de grands sauts
+
+**DDPM** approche la transition inverse par une gaussienne, ce que le [théorème 1.3](debruiter.html#theoreme-inverse) ne justifie que si le forward process ajoute peu de variance entre $r$ et $t$. Sur une sous-suite, cette variance vaut $1-\bar\alpha_t/\bar\alpha_r$ : elle va de 0,10 à 0,85 avec 10 timesteps réguliers, contre 0,02 au plus avec les 1000 timesteps. L'approximation n'est plus justifiée.
+
+**DDIM** n'échantillonne pas la transition inverse : il vise seulement les marginales $q(x_t)$. Sachant $x_0$, sa transition est exacte pour tout $r<t$ (proposition 2.1). L'erreur vient de $\hat x_0$, gardée constante de $t$ à $r$ alors que l'estimation du réseau change avec le timestep. Cette erreur reste faible quand la trajectoire est régulière, ce qui est le cas sans bruit ajouté.
+
+Sur CIFAR‑10, en 10 évaluations, la [FID](debruiter.html#fid) est de 13,4 avec DDIM, de 41,1 avec $\eta=1$ et de 367 pour DDPM avec la variance $\beta_t$. À 1000 évaluations, DDPM avec la variance $\beta_t$ devient meilleur que DDIM : 3,17 contre 4,04.
+
+{{< image ddim-pas.png "Chaque colonne part du même $x_T$. De haut en bas : 5, 10, 50 et 1000 évaluations. Dès 10 évaluations, la forme du chiffre est fixée dans sept colonnes sur huit ; les traits se précisent ensuite. Mon DDPM réduit, entraîné sur MNIST, images 16×16, sans sélection." "Grille de chiffres générés par DDIM avec un nombre croissant d'évaluations" >}}
+
+Avec $\eta=0$, la génération est une récurrence déterministe. Son erreur diminue quand les timesteps retenus se rapprochent, comme celle d'un schéma numérique pour une équation différentielle. Il reste à trouver cette équation.
+
+## Score {#score n="4" grand="1"}
+
+{{< figure score "Le score à trois niveaux de bruit, calculé exactement pour des données en spirale (en bleu, bruitées au niveau $t$). Chaque flèche donne sa direction ; sa longueur n'est pas à l'échelle. En vert, cinq trajectoires de la probability flow ODE, de $t=350$ à $t=20$ ; les états sont divisés par $\sqrt{\bar\alpha_t}$, pour que les trois dessins aient la même échelle." >}}
+
+::: pourquoi
+- **Le problème.** DDIM se comporte comme un schéma numérique, mais on ne connaît pas l'équation différentielle qu'il approche. Sans elle, on ne peut ni prévoir son erreur, ni construire un sampler plus précis.
+- **L'idée.** Le bruit prédit est, à un facteur connu près, l'opposé du score $\nabla_x\log q_t(x)$, le gradient de la log-densité des images bruitées. Ce gradient suffit à écrire une équation différentielle ordinaire (ODE) qui transforme un bruit en image, la probability flow ODE.
+- **Ce qu'on y gagne.** DDIM est le schéma d'Euler de cette ODE : son erreur est proportionnelle à la taille des pas. Un solver d'ordre 2, comme DPM‑Solver++, donne de bonnes images en 15 à 20 évaluations, avec le même réseau.
+:::
+
+### Le score d'une densité {#def-score}
+
+Trois résultats mènent à l'équation que DDIM discrétise. Le réseau estime le score de $q_t$, la densité de $x_t$ ; le forward process est la version discrète d'une équation différentielle, que ce score permet d'inverser ; l'une des équations inverses est déterministe, et DDIM en est le schéma d'Euler.
+
+::: {.definition #le-score}
+**Définition 2.4 (score).** Soit $p$ une densité de probabilité sur $\mathbb R^d$, strictement positive et dérivable. Le score de $p$ est le champ de vecteurs $x\mapsto\nabla_x\log p(x)$.
+:::
+
+En chaque point, le score donne la direction dans laquelle la densité augmente le plus vite. Le gradient est pris par rapport à l'image $x$, et non par rapport aux paramètres d'un modèle. Le score ne dépend pas de la constante de normalisation : si $p=\tilde p/Z$, alors $\nabla\log p=\nabla\log\tilde p$, et on l'estime donc sans calculer $Z$, une intégrale sur toutes les images.
+
+**Le score d'une gaussienne.** Soit $p$ la densité de $x=\mu+\sigma\varepsilon$, avec $\varepsilon\sim\mathcal N(0,I)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\log p(x)$ | $=-\dfrac{\lVert x-\mu\rVert^2}{2\sigma^2}+C$ | densité de $\mathcal N(\mu,\sigma^2I)$ |
+| $\nabla_x\log p(x)$ | $=-\dfrac{x-\mu}{\sigma^2}$ | on dérive |
+| | $=-\dfrac{\varepsilon}{\sigma}$ | $x-\mu=\sigma\varepsilon$ |
+:::
+
+Or, sachant $x_0$, $x_t=a_tx_0+s_t\varepsilon$ est une gaussienne d'écart-type $s_t$, avec $a_t=\sqrt{\bar\alpha_t}$ et $s_t=\sqrt{1-\bar\alpha_t}$. Donc
+
+$$\nabla_{x_t}\log q(x_t\mid x_0)=-\frac{\varepsilon}{\sqrt{1-\bar\alpha_t}}$$
+
+À un facteur près, le score conditionnel est l'opposé du bruit que le réseau apprend à prédire.
+
+### Le réseau estime le score {#reseau-score}
+
+À la génération, $x_0$ est inconnue : il faut le score de la marginale $q_t$, qui est l'espérance du score conditionnel à $x_t$ fixé. Il s'écrit donc avec $\varepsilon^\star(x,t)=\mathbb E[\varepsilon\mid x_t=x]$, la meilleure prédiction du bruit ([proposition 1.11](debruiter.html#esperance-conditionnelle)).
+
+:::: {.proposition #tweedie}
+**Proposition 2.5 (formule de Tweedie).** Soit $t\ge1$ et $x_t=a_tx_0+s_t\varepsilon$, où $x_0\sim q(x_0)$ et $\varepsilon\sim\mathcal N(0,I)$ sont indépendants. Alors
+
+(i) la densité $q_t$ de $x_t$ est strictement positive et de classe $\mathcal C^\infty$, quelle que soit la distribution $q(x_0)$ ;
+
+(ii) pour tout $x$, $\nabla\log q_t(x)=\dfrac{a_t\,\mathbb E[x_0\mid x_t=x]-x}{s_t^2}$, c'est-à-dire
+
+::: cle
+$$\nabla\log q_t(x)=-\frac{\varepsilon^\star(x,t)}{\sqrt{1-\bar\alpha_t}}$$
+:::
+::::
+
+::: {.preuve .ouverte #preuve-tweedie titre="Démonstration de la proposition 2.5" idee="$q_t$ est un mélange de gaussiennes, une par image $x_0$. On dérive ce mélange, puis la formule de Bayes fait apparaître une espérance conditionnelle."}
+**1. La régularité.** On a $q_t(x)=\int q(x\mid x_0)\,q(x_0)\,dx_0$, où $q(x\mid x_0)$ est la densité de $\mathcal N(a_tx_0,s_t^2I)$. Cette densité est strictement positive, donc $q_t$ aussi. Ses dérivées de tout ordre en $x$ sont bornées, uniformément en $x_0$ : on peut dériver sous l'intégrale.
+
+**2. Le score.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\nabla q_t(x)$ | $=\displaystyle\int\nabla_x\,q(x\mid x_0)\;q(x_0)\,dx_0$ | on dérive sous l'intégrale |
+|  | $=-\displaystyle\int\frac{x-a_tx_0}{s_t^2}\;q(x\mid x_0)\,q(x_0)\,dx_0$ | $\nabla q=q\,\nabla\log q$, et score d'une gaussienne |
+| $\nabla\log q_t(x)$ | $=-\displaystyle\int\frac{x-a_tx_0}{s_t^2}\;\frac{q(x\mid x_0)\,q(x_0)}{q_t(x)}\,dx_0$ | $\nabla\log q_t=\nabla q_t/q_t$ |
+|  | $=-\dfrac{x-a_t\,\mathbb E[x_0\mid x_t=x]}{s_t^2}$ | par Bayes, la fraction est $q(x_0\mid x_t=x)$ |
+|  | $=-\dfrac{\mathbb E[\varepsilon\mid x_t=x]}{s_t}$ | $x_t-a_tx_0=s_t\varepsilon$ |
+:::
+:::
+
+Un réseau entraîné à prédire le bruit donne donc une estimation du score,
+
+$$S_\theta(x,t)=-\frac{\varepsilon_\theta(x,t)}{\sqrt{1-\bar\alpha_t}}$$
+
+::: {.proposition #prop-dsm}
+**Proposition 2.6 (denoising score matching, Vincent, 2011).** Soit $t\ge1$ et $\varepsilon_\theta$ un réseau tel que $\mathbb E\lVert\varepsilon_\theta(x_t,t)\rVert^2<\infty$. Alors
+
+$$\mathbb E\,\lVert\varepsilon-\varepsilon_\theta\rVert^2=(1-\bar\alpha_t)\;\mathbb E\,\lVert\nabla\log q_t-S_\theta\rVert^2+C$$
+
+où les fonctions sont prises en $(x_t,t)$, et où $C=\mathbb E\lVert\varepsilon-\varepsilon^\star\rVert^2$ ne dépend pas de $\theta$.
+:::
+
+::: {.preuve #preuve-dsm titre="Démonstration de la proposition 2.6" idee="L'erreur sur $\varepsilon$ se sépare en une constante et l'écart entre $\varepsilon_\theta$ et $\varepsilon^\star$, qui est un écart entre deux scores."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\lVert\varepsilon-\varepsilon_\theta\rVert^2$ | $=\mathbb E\lVert\varepsilon-\varepsilon^\star\rVert^2+\mathbb E\lVert\varepsilon^\star-\varepsilon_\theta\rVert^2$ | [preuve de la proposition 1.11](debruiter.html#preuve-optimum) |
+| $\varepsilon^\star-\varepsilon_\theta$ | $=-s_t\,\big(\nabla\log q_t-S_\theta\big)$ | proposition 2.5, et définition de $S_\theta$ |
+| $\mathbb E\lVert\varepsilon-\varepsilon_\theta\rVert^2$ | $=C+s_t^2\;\mathbb E\lVert\nabla\log q_t-S_\theta\rVert^2$ | on élève au carré et on reporte |
+:::
+:::
+
+À chaque niveau de bruit, réduire la perte de DDPM revient donc à réduire l'erreur sur le score de $q_t$, bien que ce score soit inconnu.
+
+**Le score des données sans bruit ne suffirait pas**, pour deux raisons ([Song et Ermon, 2019](https://arxiv.org/abs/1907.05600)). Si les images se concentrent sur une variété de dimension inférieure à $d$, $q(x_0)$ n'a pas de densité sur $\mathbb R^d$, donc pas de score, alors que $q_t$ en a toujours un (proposition 2.5). De plus, la génération part d'une région éloignée des données, où l'estimation serait mauvaise faute d'échantillons ; à fort bruit, les états d'entraînement couvrent cette région.
+
+### De la chaîne à une équation différentielle {#du-pas-a-lequation}
+
+On passe des timesteps entiers à un temps continu. Pour $\beta_t$ petit, $\sqrt{1-\beta_t}-1\approx-\frac12\beta_t$, et une transition du forward process s'écrit
+
+$$x_t-x_{t-1}\approx-\tfrac12\beta_t\,x_{t-1}+\sqrt{\beta_t}\,\varepsilon_t$$
+
+Elle comprend une partie déterministe, la dérive, et un bruit de variance $\beta_t$. C'est la forme discrète d'une **équation différentielle stochastique** (SDE), que l'on note $dx=f(x,t)\,dt+g(t)\,dw$. Le processus $w$ est un mouvement brownien : son accroissement entre $t$ et $t+h$ est indépendant du passé, de loi $\mathcal N(0,hI)$. Pour $h$ petit, l'équation signifie donc que
+
+$$x(t+h)\approx x(t)+h\,f(x(t),t)+\sqrt h\,g(t)\,z,\qquad z\sim\mathcal N(0,I)$$
+
+::: {.definition #vp-sde}
+**Définition 2.7 (SDE du forward process).** Soit $\beta$ une fonction continue de $[0,T]$ dans $]0,\infty[$, $w$ un mouvement brownien et $x(0)\sim q(x_0)$, indépendant de $w$. La SDE du forward process est
+
+$$dx=-\tfrac12\beta(t)\,x\,dt+\sqrt{\beta(t)}\,dw$$
+:::
+
+Cette SDE n'est pas seulement une limite de DDPM pour de petites transitions : elle passe exactement par la même chaîne.
+
+::: {.proposition #prop-chaine-sde}
+**Proposition 2.8 (la chaîne est la SDE aux instants entiers).** Soit $x(t)$ la solution de la SDE du forward process, et $\bar\alpha(t)=\exp\big(-\int_0^t\beta(u)\,du\big)$.
+
+(i) Soit $0\le r<t\le T$ et $A=\bar\alpha(t)/\bar\alpha(r)$. Sachant $x(r)$, $x(t)$ suit la loi $\mathcal N\big(\sqrt A\,x(r),\ (1-A)I\big)$.
+
+(ii) On suppose $\int_{t-1}^{t}\beta(u)\,du=-\log\alpha_t$ pour tout timestep $t$. Alors $(x(0),x(1),\dots,x(T))$ a la même loi que la chaîne de DDPM ([définition 1.1](debruiter.html#processus-direct)).
+:::
+
+::: {.preuve #preuve-eds titre="Démonstration de la proposition 2.8" idee="On divise $x$ par $\sqrt{\bar\alpha(t)}$ : la dérive s'annule, et il ne reste qu'une somme de bruits gaussiens indépendants."}
+**1. Éliminer la dérive.** Posons $a=\sqrt{\bar\alpha(t)}$, donc $a'=-\frac12\beta a$, et $\bar x=x/a$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $d\bar x$ | $=\dfrac{dx}{a}-\dfrac{a'}{a^2}\,x\,dt$ | dérivée d'un quotient, $a$ est déterministe |
+| | $=\dfrac{-\frac12\beta x\,dt+\sqrt\beta\,dw}{a}+\dfrac{\beta x}{2a}\,dt$ | définition 2.7, et $a'=-\frac12\beta a$ |
+| | $=\dfrac{\sqrt\beta}{a}\,dw$ | les termes en $x$ s'annulent |
+:::
+
+**2. Le point (i).** Entre $r$ et $t$, $\bar x$ augmente donc d'une somme de bruits gaussiens, indépendants entre eux et de $x(r)$. C'est une gaussienne centrée, dont la variance est la somme des variances :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $V$ | $=\displaystyle\int_r^t\frac{\beta(u)}{\bar\alpha(u)}\,du$ | variance $\beta\,du/a^2$ sur une durée $du$ |
+| | $=\dfrac1{\bar\alpha(t)}-\dfrac1{\bar\alpha(r)}$ | $(1/\bar\alpha)'=\beta/\bar\alpha$ |
+| $x(t)$ | $=\sqrt{\bar\alpha(t)}\,\Big(\dfrac{x(r)}{\sqrt{\bar\alpha(r)}}+\sqrt V\,z\Big)$ | $x=a\,\bar x$, avec $z\sim\mathcal N(0,I)$ |
+| | $=\sqrt A\,x(r)+\sqrt{1-A}\,z$ | $\bar\alpha(t)\,V=1-A$ |
+:::
+
+**3. Le point (ii).** Pour $r=t-1$, $A=\exp\big(-\int_{t-1}^t\beta(u)\,du\big)=\alpha_t$ : on retrouve la transition $q(x_t\mid x_{t-1})$. Les deux processus sont markoviens, avec la même loi initiale et les mêmes transitions : ils ont la même loi.
+:::
+
+Avec le schedule de DDPM, $-\log\alpha_t$ et $\beta_t$ diffèrent d'environ 1 % au plus : $\beta(t)$ est presque le noise schedule. Les notations $\bar\alpha_t$, $a_t$, $s_t$ et $q_t$ s'étendent à tout $t\in\,]0,T]$, et la forme fermée et la formule de Tweedie restent vraies.
+
+### Inverser l'équation {#equations-inverses}
+
+Pour générer, il faut une équation qui, parcourue de $t=T$ à $t=0$, passe par les mêmes densités $q_t$. Une dérive s'inverse en changeant de signe. Le bruit, lui, étale la densité dans les deux sens du temps. On cherche donc une dérive qui ait, sur la densité, le même effet que le bruit.
+
+::: lemme
+**Lemme (équation de Fokker‑Planck).** *La dérive transporte la densité, le bruit l'étale.* Soit $x$ une solution de $dx=f(x,t)\,dt+g(t)\,dw$, de densité $p_t$ régulière. Alors
+
+$$\partial_tp_t=-\nabla\cdot(f\,p_t)+\tfrac12g^2\,\Delta p_t$$
+
+où $\nabla\cdot$ est la divergence d'un champ de vecteurs, sans rapport avec celle de Kullback‑Leibler, et $\Delta=\nabla\cdot\nabla$ le laplacien.
+:::
+
+Or $\nabla q_t=q_t\,\nabla\log q_t$. Pour la SDE du forward process, où $g^2=\beta$, l'effet du bruit s'écrit donc
+
+$$\tfrac12\beta\,\Delta q_t=-\nabla\cdot\Big(\big(-\tfrac12\beta\,\nabla\log q_t\big)\,q_t\Big)$$
+
+C'est celui d'une dérive, égale à $-\frac12\beta\,\nabla\log q_t$. **Le score apparaît ainsi :** il remplace le bruit par une dérive de même effet, que l'on sait inverser. On peut aussi garder une part de bruit, réglée par un paramètre $\lambda$.
+
+:::: {.proposition #prop-retours}
+**Proposition 2.9 (équations inverses).** Soit $q_t$ la densité de la solution de la SDE du forward process, pour des données bornées. Soit $\lambda\ge0$ et $0<\delta<T$. Soit $y$ le processus qui part de $y(T)\sim q_T$ et suit, de $t=T$ à $t=\delta$, l'équation
+
+::: cle
+$$dy=\Big[-\tfrac12\beta y-\tfrac{1+\lambda^2}2\beta\,\nabla\log q_t(y)\Big]dt+\lambda\sqrt\beta\,d\bar w$$
+:::
+
+où $\beta=\beta(t)$ et où $\bar w$ est un mouvement brownien en temps décroissant. Alors, pour tout $t\in[\delta,T]$, $y(t)$ a pour densité $q_t$.
+::::
+
+Le paramètre $\lambda$ règle la part d'aléa de la génération. Sur une durée $h$, le terme $\lambda\sqrt\beta\,d\bar w$ ajoute un bruit de variance $\lambda^2\beta h$, indépendant de $y(t)$, et le poids du score augmente avec $\lambda$ pour le compenser. En temps décroissant, $dt$ est négatif : l'état avance dans la direction du score. On s'arrête à $\delta>0$ parce que $q(x_0)$ n'a pas toujours de score ; de même, DDPM et DDIM s'arrêtent au timestep 1 et rendent l'image estimée.
+
+::: {.preuve #preuve-retours titre="Démonstration du lemme et de la proposition 2.9" idee="Une SDE modifie la densité de deux façons : sa dérive la transporte, son bruit l'étale. On vérifie que, dans l'équation inverse, la somme des deux effets redonne $q_t$ à chaque instant."}
+**Démonstration du lemme.** Soit $\varphi$ une fonction $\mathcal C^\infty$ à support compact. Pour $h$ petit, on développe $\varphi(x(t+h))$ à l'ordre 2, avec $\mathbb E[z]=0$ et $\mathbb E[zz^\top]=I$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\,\varphi(x(t+h))$ | $=\mathbb E\big[\varphi+h\,f\cdot\nabla\varphi+\tfrac12hg^2\,\Delta\varphi\big]+o(h)$ | formule de Taylor, en $x(t)$ |
+| $\dfrac{d}{dt}\displaystyle\int\varphi\,p_t\,dx$ | $=\displaystyle\int\big(f\cdot\nabla\varphi+\tfrac12g^2\,\Delta\varphi\big)\,p_t\,dx$ | on divise par $h$, puis $h\to0$ |
+| | $=\displaystyle\int\varphi\,\big(-\nabla\cdot(f\,p_t)+\tfrac12g^2\,\Delta p_t\big)\,dx$ | on intègre par parties |
+:::
+
+L'égalité vaut pour toute fonction $\varphi$, d'où le lemme.
+
+**1. Inverser le temps.** Soit $\rho_\tau$ la densité de $y(T-\tau)$. Avec $t=T-\tau$, on a $dt=-d\tau$ : la dérive change de signe, et le lemme donne
+
+$$\partial_\tau\rho=-\tfrac12\beta\,\nabla\cdot(y\,\rho)-\tfrac{1+\lambda^2}2\beta\,\nabla\cdot(\rho\,\nabla\log q_t)+\tfrac{\lambda^2}2\beta\,\Delta\rho$$
+
+**2. Vérifier que $q_t$ est solution.** On remplace $\rho$ par $q_t$ dans le membre de droite, noté $D$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $D$ | $=-\tfrac12\beta\,\nabla\cdot(y\,q_t)-\tfrac{1+\lambda^2}2\beta\,\Delta q_t+\tfrac{\lambda^2}2\beta\,\Delta q_t$ | $q_t\nabla\log q_t=\nabla q_t$ |
+| | $=-\tfrac12\beta\,\nabla\cdot(y\,q_t)-\tfrac12\beta\,\Delta q_t$ | les termes en $\lambda^2$ s'annulent |
+| | $=-\partial_tq_t$ | lemme, pour la SDE du forward process |
+| | $=\partial_\tau\,q_{T-\tau}$ | $t=T-\tau$ |
+:::
+
+**3. Conclure.** $\rho_\tau$ et $q_{T-\tau}$ vérifient la même équation, avec la même densité initiale $q_T$. On admet que cette équation n'a qu'une solution lorsque la dérive est lipschitzienne en $y$. C'est le cas ici : en dérivant la formule de Tweedie, on obtient
+
+$$\nabla^2\log q_t(x)=\frac{\bar\alpha_t}{s_t^4}\,\mathrm{Cov}(x_0\mid x_t=x)-\frac1{s_t^2}\,I$$
+
+qui est bornée pour $t\in[\delta,T]$, puisque les données sont bornées. Donc $\rho_\tau=q_{T-\tau}$.
+:::
+
+Deux valeurs de $\lambda$ correspondent aux deux samplers déjà rencontrés.
+
+::: tableau
+| | Équation | En temps discret |
+|:--|:--|:--|
+| Forward process | $dx=-\tfrac12\beta x\,dt+\sqrt{\beta}\,dw$ | DDPM, de $x_{t-1}$ à $x_t$ |
+| **Reverse SDE**, $\lambda=1$ | $dx=\big[-\tfrac12\beta x-\beta\,\nabla\log q_t(x)\big]dt+\sqrt{\beta}\,d\bar w$ | DDPM, de $x_t$ à $x_{t-1}$ |
+| **Probability flow ODE**, $\lambda=0$ | $dx=\big[-\tfrac12\beta x-\tfrac12\beta\,\nabla\log q_t(x)\big]dt$ | DDIM, $\sigma=0$ |
+:::
+
+**La reverse SDE** (Anderson, 1982 ; [Song et al., 2020](https://arxiv.org/abs/2011.13456)) est le forward process parcouru en sens inverse. Sur une durée 1, de $t$ à $t-1$, un pas d'Euler donne une gaussienne de moyenne $x_t+\frac12\beta_tx_t+\beta_t\nabla\log q_t(x_t)$ et de variance $\beta_t$. À niveau de bruit fixé, et à $O(\beta_t^2)$ près, ces deux moments sont ceux de la transition inverse ([théorème 1.3](debruiter.html#theoreme-inverse)), que DDPM approche par une gaussienne.
+
+**La probability flow ODE** n'a pas de terme aléatoire : $x_T$ détermine l'image. Le score y a un poids deux fois plus faible, $\frac12\beta$ au lieu de $\beta$ : dans la reverse SDE, l'autre moitié compense le bruit ajouté.
+
+Les deux équations ont donc les mêmes marginales, mais pas les mêmes trajectoires. Celles de l'ODE sont régulières et supportent de grands pas. La reverse SDE en demande de plus petits, mais elle corrige en partie les erreurs des pas précédents ([Karras et al., 2022](https://arxiv.org/abs/2206.00364)), car elle ajoute à l'ODE, à chaque instant, un [pas de Langevin](#langevin) qui ramène la distribution de l'état vers $q_t$. Les FID de la partie [DDIM](#ddim) sont cohérentes avec cette analyse : DDPM est moins bon en 10 évaluations, et meilleur en 1000.
+
+### DDIM est un schéma d'Euler {#ddim-euler}
+
+La transition de DDIM est un pas d'Euler de cette ODE, après un changement de variables : on divise l'état par $\sqrt{\bar\alpha_t}$, ce qui supprime l'atténuation, et l'on remplace le temps par $\nu$, le rapport entre l'amplitude du bruit et celle de l'image.
+
+:::: {.proposition #prop-euler}
+**Proposition 2.10 (DDIM est un schéma d'Euler).** Soit $\bar x=\dfrac{x}{\sqrt{\bar\alpha_t}}$ et $\nu=\sqrt{\dfrac{1-\bar\alpha_t}{\bar\alpha_t}}$, qui croît avec $t$.
+
+(i) Dans ces variables, la probability flow ODE s'écrit
+
+::: cle
+$$\frac{d\bar x}{d\nu}=\varepsilon^\star(x,t)$$
+:::
+
+(ii) Soit $r<t$. La transition de DDIM avec $\sigma=0$ est $\bar x_r=\bar x_t+(\nu_r-\nu_t)\,\varepsilon_\theta(x_t,t)$. C'est un pas d'Euler de cette équation, où le réseau remplace $\varepsilon^\star$.
+
+(iii) On suppose les données bornées et $\varepsilon_\theta=\varepsilon^\star$. Soit $h$ la longueur du plus grand pas en $\nu$. Alors, sur un intervalle $[\nu_{\min},\nu_{\max}]$ fixé, avec $\nu_{\min}>0$, l'erreur finale de DDIM est en $O(h)$.
+::::
+
+::: {.preuve .ouverte #preuve-euler titre="Démonstration de la proposition 2.10" idee="Pour l'équation, on dérive $x/\sqrt{\bar\alpha_t}$ : le terme linéaire s'annule. Pour la transition, on divise celle de DDIM par $\sqrt{\bar\alpha_r}$."}
+Notons $a=\sqrt{\bar\alpha_t}$ et $s=\sqrt{1-\bar\alpha_t}$, de sorte que $\bar x=x/a$ et $\nu=s/a$. L'accent désigne la dérivée par rapport à $t$, et $\varepsilon^\star$ est pris en $(x,t)$.
+
+**1. L'équation.** On a $\bar\alpha_t'=-\beta\bar\alpha_t$, donc $a'=-\tfrac12\beta a$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x'$ | $=-\tfrac12\beta x-\tfrac12\beta\,\nabla\log q_t(x)$ | proposition 2.9, $\lambda=0$ |
+|  | $=-\tfrac12\beta x+\dfrac{\beta}{2s}\,\varepsilon^\star$ | $\nabla\log q_t=-\varepsilon^\star/s$ |
+| $\bar x'$ | $=\dfrac{x'}{a}-\dfrac{x\,a'}{a^2}=\dfrac{x'}{a}+\dfrac{\beta x}{2a}$ | dérivée d'un quotient |
+|  | $=\dfrac{\beta}{2as}\,\varepsilon^\star$ | les termes en $x$ s'annulent |
+| $2\nu\nu'$ | $=\big(\bar\alpha_t^{-1}-1\big)'=\dfrac{\beta}{\bar\alpha_t}$ | $\nu^2=s^2/a^2=\bar\alpha_t^{-1}-1$ |
+| $\nu'$ | $=\dfrac{\beta}{2\nu a^2}=\dfrac{\beta}{2as}$ | $\nu=s/a$ |
+| $\dfrac{d\bar x}{d\nu}$ | $=\dfrac{\bar x'}{\nu'}=\varepsilon^\star$ | on divise |
+:::
+
+**2. La transition.** On prend $\sigma=0$ dans la transition de DDIM, avec $\hat x_0=(x_t-s_t\varepsilon_\theta)/a_t$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_r$ | $=a_r\,\hat x_0+s_r\,\varepsilon_\theta$ | transition de DDIM, $\sigma=0$ |
+| $\bar x_r$ | $=\hat x_0+\nu_r\,\varepsilon_\theta$ | on divise par $a_r$ |
+|  | $=\bar x_t+(\nu_r-\nu_t)\,\varepsilon_\theta$ | $\hat x_0=\bar x_t-\nu_t\,\varepsilon_\theta$ |
+:::
+
+**3. L'erreur.** Sur $[\nu_{\min},\nu_{\max}]$, $\varepsilon^\star$ est régulière et lipschitzienne en $\bar x$, de constante $L$ (point 3 de la preuve de la proposition 2.9). Soit $M$ un majorant de $\lVert d^2\bar x/d\nu^2\rVert$ le long de la trajectoire exacte, $h_k\le h$ la longueur du $k$-ième pas, et $e_k$ l'erreur avant ce pas.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $e_{k+1}$ | $\le(1+Lh_k)\,e_k+\tfrac12Mh_k^2$ | erreur propagée, plus erreur du pas (Taylor) |
+| $e_N$ | $\le\tfrac12Mh\,\Big(\sum_kh_k\Big)\,e^{L\sum_kh_k}$ | $e_0=0$ et $1+u\le e^u$ |
+| | $=O(h)$ | $\sum_kh_k=\nu_{\max}-\nu_{\min}$ est fixé |
+:::
+:::
+
+**Le cas $\sigma=0$ est ainsi justifié** par les marginales, et non par l'ELBO, dont les poids divergent. Quels que soient les poids de la perte, un réseau optimal donne le score de $q_t$ à chaque $t$ (propositions 1.11 et 2.5). Avec ce score, l'ODE transporte $q_T$ sur chaque $q_t$ (proposition 2.9), et DDIM approche cette ODE. Trois sources d'erreur subsistent : le réseau, la longueur des pas, et le tirage de $x_T$ dans $\mathcal N(0,I)$ au lieu de $q_T$.
+
+### Des solvers d'ordre supérieur {#mieux-qu-euler}
+
+Générer une image revient à intégrer $d\bar x/d\nu=\varepsilon_\theta$, de $\nu_T$ à 0. Un pas d'Euler suppose $\varepsilon_\theta$ constant ; à nombre d'évaluations égal, on réduit donc l'erreur en tenant compte de sa variation pendant le pas.
+
+**Heun** fait un pas d'Euler, évalue le réseau à l'arrivée, puis refait le pas avec la moyenne des deux prédictions. Il est d'ordre 2 : son erreur est en $O(h^2)$, pour deux évaluations par pas.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 4 : échantillonnage par l'ODE**
+
+1. $x_T\sim\mathcal N(0,I)$, $\ \bar x=x_T/\sqrt{\bar\alpha_T}$
+2. **pour** $t=\tau_S,\dots,\tau_1$ **faire**
+3. [$r$ : le timestep suivant, ou 0 si $t=\tau_1$]{.dans}
+4. [$h=\nu_r-\nu_t$, $\ d=\varepsilon_\theta(\sqrt{\bar\alpha_t}\,\bar x,\,t)$]{.dans}
+5. [**si** Heun et $r>0$ **alors**]{.dans}
+6. [[$d'=\varepsilon_\theta\big(\sqrt{\bar\alpha_r}\,(\bar x+h\,d),\,r\big)$]{.dans}]{.dans}
+7. [[$d=(d+d')/2$]{.dans}]{.dans}
+8. [$\bar x=\bar x+h\,d$]{.dans}
+9. **fin pour**
+10. **renvoyer** $\bar x$
+:::
+::::
+:::: {}
+{{< code samplers/ode.py 23-33 >}}
+
+Sans les lignes 5 à 7, c'est l'algorithme 3 avec $\eta=0$. Le dernier pas, vers $r=0$, reste un pas d'Euler, car le réseau n'est pas entraîné à $t=0$.
+::::
+:::::
+
+**DPM‑Solver++ 2M** (2 pour l'ordre, M pour *multistep*) atteint le même ordre avec une seule évaluation par pas. On intègre exactement la partie linéaire de l'ODE, et l'on extrapole $\hat x_0$ à partir de l'estimation du pas précédent.
+
+:::: {.proposition #prop-dpm}
+**Proposition 2.11 (DPM‑Solver++ 2M).** Soit $\ell_t=\log(a_t/s_t)$ le demi log‑SNR, qui décroît avec $t$. Le long d'une trajectoire de la probability flow ODE, on note $\hat x_0(\ell_t)=\big(x_t-s_t\,\varepsilon^\star(x_t,t)\big)/a_t$ l'image estimée.
+
+(i) Soit $1\le r<t$. Alors $x_r=\dfrac{s_r}{s_t}\,x_t+s_r\displaystyle\int_{\ell_t}^{\ell_r}e^{\ell}\,\hat x_0(\ell)\,d\ell$.
+
+(ii) Soit $h=\ell_r-\ell_t$ la longueur du pas courant et $h'$ celle du pas précédent, $\hat x_0$ et $\hat x_0'$ les images estimées au début de ces deux pas. On suppose $\hat x_0(\ell)$ de classe $\mathcal C^2$, et les rapports $h/h'$ et $h'/h$ bornés. Alors
+
+::: cle
+$$x_r=\frac{s_r}{s_t}\,x_t+a_r\big(1-e^{-h}\big)\Big[\hat x_0+\frac{h}{2h'}\big(\hat x_0-\hat x_0'\big)\Big]+O(h^3)$$
+:::
+
+(iii) Sans la correction en $\hat x_0-\hat x_0'$, l'erreur est en $O(h^2)$, et la formule est exactement la transition de DDIM.
+
+(iv) On suppose les données bornées, $\varepsilon_\theta=\varepsilon^\star$, et les rapports de deux pas successifs bornés. Sur un intervalle $[\nu_{\min},\nu_{\max}]$ fixé, avec $\nu_{\min}>0$, l'erreur finale est en $O(h_{\max}^2)$, où $h_{\max}$ est la longueur du plus grand pas en $\ell$.
+::::
+
+::: {.preuve #preuve-2m titre="Démonstration de la proposition 2.11" idee="Pour la variable $x/s_t$, l'ODE ne contient plus que $\hat x_0$. On l'intègre, puis on remplace $\hat x_0$ par la droite qui passe par les deux dernières estimations."}
+**1. La solution exacte.** Posons $y=x/s=\bar x/\nu$. Par la proposition 2.10, $d\bar x/d\nu=\varepsilon^\star$, et $\bar x=\hat x_0+\nu\,\varepsilon^\star$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\dfrac{dy}{d\nu}$ | $=\dfrac{\nu\,\varepsilon^\star-\bar x}{\nu^2}=-\dfrac{\hat x_0}{\nu^2}$ | dérivée d'un quotient |
+| $\dfrac{dy}{d\ell}$ | $=e^{\ell}\,\hat x_0$ | $\nu=e^{-\ell}$, donc $d\nu=-\nu\,d\ell$ |
+| $\dfrac{x_r}{s_r}-\dfrac{x_t}{s_t}$ | $=\displaystyle\int_{\ell_t}^{\ell_r}e^{\ell}\,\hat x_0(\ell)\,d\ell$ | on intègre |
+:::
+
+On multiplie par $s_r$ : c'est le point (i).
+
+**2. L'extrapolation.** La dérivée de $\hat x_0$ en $\ell_t$ est $(\hat x_0-\hat x_0')/h'+O(h')$. Donc, entre $\ell_t$ et $\ell_r$,
+
+$$\hat x_0(\ell)=\hat x_0+(\ell-\ell_t)\,\frac{\hat x_0-\hat x_0'}{h'}+O(h^2)$$
+
+Il reste deux intégrales. On utilise $s_re^{\ell_r}=a_r$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $s_r\displaystyle\int_{\ell_t}^{\ell_r}e^{\ell}\,d\ell$ | $=a_r\,(1-e^{-h})$ | primitive |
+| $s_r\displaystyle\int_{\ell_t}^{\ell_r}e^{\ell}(\ell-\ell_t)\,d\ell$ | $=a_r\,(h-1+e^{-h})$ | par parties |
+| | $=a_r\,\dfrac h2\,(1-e^{-h})+O(h^3)$ | les deux valent $a_rh^2/2+O(h^3)$ |
+:::
+
+En reportant, on obtient le point (ii), car le reste en $O(h^2)$ est intégré sur une longueur $h$.
+
+**3. Le lien avec DDIM.** Comme $e^{-h}=\dfrac{a_ts_r}{s_ta_r}$, on a $a_r(1-e^{-h})=a_r-\dfrac{s_r}{s_t}a_t$. Sans la correction,
+
+$$x_r=\frac{s_r}{s_t}\,(x_t-a_t\hat x_0)+a_r\hat x_0=s_r\,\varepsilon^\star+a_r\hat x_0$$
+
+C'est la transition de DDIM. Le terme négligé est de l'ordre de $h^2$.
+
+**4. Le point (iv).** Comme $\varepsilon^\star$ est lipschitzienne, une erreur sur les états se reporte sur $\hat x_0$ et $\hat x_0'$ à une constante près, puis elle est multipliée par $1-e^{-h_k}=O(h_k)$, car $h/h'$ est borné. Les erreurs des pas, en $O(h_k^3)$, s'ajoutent donc comme pour le schéma d'Euler (proposition 2.10), et $\sum_kh_k^3\le h_{\max}^2\sum_kh_k$, où la dernière somme est fixée. Le premier pas, sans correction, a une erreur en $O(h_{\max}^2)$, du même ordre.
+:::
+
+{{< code samplers/dpm_solver.py 24-33 >}}
+
+**L'erreur mesurée.** Le tableau compare les solvers sur les données en spirale, avec la prédiction optimale $\varepsilon^\star$ à la place du réseau. L'erreur est la distance moyenne au point d'arrivée de l'ODE résolue très finement, pour 8000 bruits initiaux ; les pas s'arrêtent à des timesteps entiers.
+
+::: tableau
+| Solver | Pas réguliers en | 10 évaluations | 20 | 40 |
+|:--|:--|--:|--:|--:|
+| DDIM | log‑SNR | 0,173 | 0,077 | 0,038 |
+| Heun | log‑SNR | 0,915 | 0,095 | 0,019 |
+| **DPM‑Solver++ 2M** | **log‑SNR** | **0,072** | **0,014** | **0,003** |
+| DPM‑Solver++ 2M | $t$ | 0,499 | 0,172 | 0,047 |
+:::
+
+Doubler le nombre d'évaluations divise l'erreur de DDIM par deux, et celle de 2M par quatre à cinq, conformément aux ordres 1 et 2. Heun ne fait que 5, 10 et 20 pas (9, 19 et 39 évaluations, car le dernier est un pas d'Euler) : à 5 pas, son ordre n'est pas encore un avantage. **Le placement des pas compte autant que l'ordre du solver.** Avec 10 pas réguliers en $t$, le saut du timestep 112 au timestep 1 couvre à lui seul plus d'un tiers de l'intervalle de log‑SNR, et 2M devient moins précis que DDIM.
+
+En pratique, 2M donne de bonnes images en 15 à 20 évaluations ([Lu et al., 2022](https://arxiv.org/abs/2211.01095)). Sous une dizaine d'évaluations, les pas sont trop grands pour tous ces solvers, et il faut réentraîner un réseau : c'est la [distillation](#distillation).
+
+## Compléments {#complements}
+
+La partie Score ne dépend pas de ce qui suit.
+
+::: {.aparte #langevin titre="La dynamique de Langevin, et ce que la reverse SDE ajoute à l'ODE"}
+**Suivre le score ne suffit pas à échantillonner.** Soit $p$ une densité fixe. Avec la seule mise à jour $x\leftarrow x+\delta\,\nabla\log p(x)$, presque tout point converge vers un maximum local de $p$. La dynamique de Langevin ajoute un bruit à chaque pas, de taille $\delta$ petite :
+
+::: cle
+$$x\leftarrow x+\delta\,\nabla\log p(x)+\sqrt{2\delta}\;z,\qquad z\sim\mathcal N(0,I)$$
+:::
+
+Quand $\delta\to0$ et que la durée totale, $\delta$ fois le nombre d'itérations, tend vers l'infini, la loi de $x$ tend vers $p$, seule densité stationnaire de l'équation de Fokker‑Planck : $-\nabla\cdot(p\,\nabla\log p)+\Delta p=0$.
+
+**NCSN.** Quand deux modes sont séparés par une région de faible densité, la chaîne ne passe presque jamais de l'un à l'autre. [Song et Ermon (2019)](https://arxiv.org/abs/1907.05600) appliquent donc cette dynamique à des données bruitées, du bruit le plus fort au plus faible : 10 niveaux, 100 itérations par niveau. Leurs données ne sont pas atténuées, $\bar x=x_0+\nu\varepsilon$ : ce sont les variables de la proposition 2.10. L'erreur sur le score y est pondérée par $\nu^2$, ce qui redonne l'erreur de DDPM sur $\varepsilon$, à un facteur constant près.
+
+**La reverse SDE.** On sépare son terme de score en deux moitiés :
+
+$$dx=\underbrace{\big[-\tfrac12\beta x-\tfrac12\beta\,\nabla\log q_t\big]dt}_{\text{probability flow ODE}}+\underbrace{\big[-\tfrac12\beta\,\nabla\log q_t\,dt+\sqrt\beta\,d\bar w\big]}_{\text{Langevin, à }t\text{ fixé}}$$
+
+Sur une durée $h$ en temps décroissant, le second crochet vaut $\tfrac12\beta h\,\nabla\log q_t+\sqrt{\beta h}\;z$ : c'est un pas de Langevin de taille $\delta=\tfrac12\beta h$, qui laisse $q_t$ inchangée à $O(h^2)$ près. La reverse SDE est donc la probability flow ODE, plus un pas de Langevin à chaque instant.
+
+Dans le code de la reverse SDE, `B` est l'intégrale de $\beta$ entre les deux niveaux. `langevin_steps` ajoute des pas de Langevin à niveau fixé : c'est le *predictor‑corrector* de [Song et al. (2020)](https://arxiv.org/abs/2011.13456).
+
+{{< code samplers/sde.py 36-42 >}}
+:::
+
+::: {.aparte #noms titre="Lire le nom d'un sampler : Euler a, DPM++ 2M Karras"}
+Les interfaces de génération réunissent dans un nom le solver, la part d'aléa et le placement des pas.
+
+::: tableau
+| Dans le nom | Signification |
+|:--|:--|
+| Euler | la proposition 2.10, donc DDIM avec $\eta=0$ |
+| « a », pour *ancestral* | du bruit ajouté à chaque pas : Euler a est DDIM avec $\eta=1$ |
+| Heun | ordre 2, deux évaluations par pas |
+| DPM++ 2M | DPM‑Solver++ d'ordre 2, une évaluation par pas |
+| SDE | un solver de la reverse SDE |
+| Karras | des pas resserrés près de l'image : $\nu_i=\big(\nu_{\max}^{1/\rho}+\tfrac{i}{N-1}(\nu_{\min}^{1/\rho}-\nu_{\max}^{1/\rho})\big)^\rho$, avec $\rho=7$ |
+:::
+
+Dans mon code, le placement est un paramètre à part, `spacing`, commun à tous les samplers :
+
+{{< code samplers/base.py 28-39 >}}
+:::
+
+::: {.preuve #edm titre="EDM : mettre à l'échelle l'entrée et la sortie du réseau (proposition 2.12)" idee="On impose une variance de 1 à l'entrée et à la cible du réseau. Il reste un degré de liberté, que l'on emploie à amplifier son erreur le moins possible."}
+Les variables $\bar x=x_0+\nu\varepsilon$ et $\nu$ simplifient l'ODE, mais elles conviennent mal à un réseau. Avec le schedule de DDPM et des données de variance 1, l'écart-type de $\bar x$ va de 1 à 157. La cible pose aussi un problème à chaque extrémité. À fort bruit, prédire $\varepsilon$ multiplie l'erreur par $\nu$, puisque $\hat x_0=\bar x-\nu\hat\varepsilon$. À faible bruit, prédire $x_0$ oblige à recopier l'entrée. [Karras et al. (2022)](https://arxiv.org/abs/2206.00364) placent donc autour d'un réseau $F_\theta$ trois coefficients qui dépendent de $\nu$ (*preconditioning*) :
+
+$$\hat x_0=c_{skip}\,\bar x+c_{out}\,F_\theta(c_{in}\,\bar x)$$
+
+::: proposition
+**Proposition 2.12 (preconditioning).** Soit $\bar x=x_0+\nu\varepsilon$, où $x_0$ est centrée, de variance $\sigma_d^2$ par coordonnée, et indépendante de $\varepsilon\sim\mathcal N(0,I)$. Les seuls coefficients, avec $c_{in},c_{out}>0$, qui donnent à l'entrée et à la cible de $F_\theta$ une variance de 1, avec $c_{out}$ minimal, sont
+
+$$c_{skip}=\tfrac{\sigma_d^2}{\nu^2+\sigma_d^2},\qquad c_{out}=\tfrac{\nu\,\sigma_d}{\sqrt{\nu^2+\sigma_d^2}},\qquad c_{in}=\tfrac{1}{\sqrt{\nu^2+\sigma_d^2}}$$
+
+Si $\sigma_d=1$, la cible de $F_\theta$ est $-v=\sqrt{1-\bar\alpha_t}\,x_0-\sqrt{\bar\alpha_t}\,\varepsilon$, l'opposé de la [cible $v$](debruiter.html#cibles).
+:::
+
+**1. L'entrée.** $\mathrm{Var}(\bar x)=\sigma_d^2+\nu^2$, d'où $c_{in}$.
+
+**2. La cible.** Pour que $\hat x_0=x_0$, $F_\theta$ doit rendre $F^\star=(x_0-c_{skip}\,\bar x)/c_{out}$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $c_{out}F^\star$ | $=(1-c_{skip})\,x_0-c_{skip}\,\nu\,\varepsilon$ | $\bar x=x_0+\nu\varepsilon$ |
+| $c_{out}^2$ | $=(1-c_{skip})^2\sigma_d^2+c_{skip}^2\nu^2$ | variance de $F^\star$ égale à 1 |
+| $0$ | $=-2(1-c_{skip})\,\sigma_d^2+2\,c_{skip}\,\nu^2$ | on minimise en $c_{skip}$ |
+| $c_{skip}$ | $=\dfrac{\sigma_d^2}{\nu^2+\sigma_d^2}$ | on résout |
+| $c_{out}^2$ | $=\dfrac{\nu^4\sigma_d^2+\sigma_d^4\nu^2}{(\nu^2+\sigma_d^2)^2}=\dfrac{\nu^2\sigma_d^2}{\nu^2+\sigma_d^2}$ | on reporte |
+:::
+
+**3. Le lien avec $v$.** Si $\sigma_d=1$, alors $\nu=s_t/a_t$ avec $a_t^2+s_t^2=1$ donne $c_{skip}=a_t^2$, $c_{out}=s_t$ et $c_{in}=a_t$. L'entrée est $a_t\,\bar x=x_t$, et $\hat x_0=a_t\,x_t+s_t\,F_\theta$. Or $x_0=a_t\,x_t-s_t\,v$ ([proposition 1.12](debruiter.html#cibles)), donc $F^\star=-v$.
+
+**L'effet mesuré.** Seul, ce changement modifie peu la FID sur CIFAR‑10 (de 2,31 à 2,29, sans classe). Il permet ensuite de pondérer la perte par $1/c_{out}^2$, qui donne au départ la même importance à chaque niveau, et de tirer surtout des niveaux intermédiaires, $\ln\nu\sim\mathcal N(-1{,}2,\ 1{,}2^2)$. La FID atteint alors 2,05, en 35 évaluations. SD3 [favorise lui aussi](flots.html#timesteps) les niveaux intermédiaires.
+:::
+
+::: {.aparte #distillation titre="La distillation : réentraîner pour une à quatre évaluations"}
+Un réseau, le *student*, apprend à franchir de grands intervalles en une seule évaluation, à partir du modèle déjà entraîné, le *teacher*. Deux familles de méthodes se distinguent par ce que le student doit reproduire.
+
+**Les trajectoires du teacher.** L'ODE est déterministe : tous les points d'une trajectoire mènent à la même image. Un consistency model apprend cette image, par la contrainte $f_\theta(x_t,t)=f_\theta(x_r,r)$ sur deux points d'une même trajectoire. La condition $f_\theta(x_0,0)=x_0$ exclut les solutions constantes.
+
+**La distribution du teacher.** On compare les images du student à celles du teacher sans imposer la même image à chaque bruit. Il faut alors une perte qui compare des distributions, car une erreur quadratique mène à [une moyenne, donc à une image floue](latent.html#pourquoi-la-l2-rend-flou). ADD emploie un discriminateur, comme [PatchGAN](latent.html#patchgan), mais appliqué aux features d'un encodeur de vision gelé, DINOv2. DMD emploie la différence entre deux scores, celui des images du student et celui des images du teacher.
+
+::: tableau
+| Reproduire | Méthode | Ce que le student apprend | Évaluations |
+|:--|:--|:--|--:|
+| trajectoires | [Progressive distillation](https://arxiv.org/abs/2202.00512), 2022 | faire en un pas deux pas du teacher, puis recommencer | 4 |
+| trajectoires | [Consistency models](https://arxiv.org/abs/2303.01469), 2023 | l'image finale, la même depuis tous les points d'une trajectoire | 1 ou 2 |
+| trajectoires | [LCM](https://arxiv.org/abs/2310.04378), 2023 | la même chose dans le latent de Stable Diffusion, [guidance](controle.html#guidage) comprise | 2 à 4 |
+| trajectoires | [MeanFlow](https://arxiv.org/abs/2505.13447), 2025 | la vitesse moyenne entre deux instants, sans teacher | 1 ou 2 |
+| distribution | [ADD](https://arxiv.org/abs/2311.17042), 2023 (SDXL Turbo) | des images qu'un discriminateur ne distingue pas des vraies, proches de celles du teacher | 1 à 4 |
+| distribution | [DMD](https://arxiv.org/abs/2311.18828), 2023, et [DMD2](https://arxiv.org/abs/2405.14867), 2024 | la distribution du teacher, sans suivre ses trajectoires | 1 à 4 |
+:::
+
+Le prix est un entraînement supplémentaire, une [guidance](controle.html#guidage) souvent fixée dans les poids, et une diversité réduite.
+
+::: {.aparte titre="MeanFlow : apprendre la vitesse moyenne d'un intervalle"}
+On reprend l'interpolation du [rectified flow](flots.html#flot). Comme dans l'article, $v$ désigne sa vitesse marginale, que la page 7 note $u_t$, et $u$ la vitesse moyenne sur un intervalle. Un pas d'Euler emploie $v$ au début de l'intervalle. Il serait exact avec la vitesse **moyenne** entre $r$ et $t$ :
+
+$$u(x_t,r,t)=\frac1{t-r}\int_r^t v(x_\tau,\tau)\,d\tau,\qquad x_r=x_t-(t-r)\,u(x_t,r,t)$$
+
+On ne sait pas calculer l'intégrale. En dérivant $(t-r)\,u=\int_r^tv\,d\tau$ par rapport à $t$ le long de la trajectoire, on obtient cependant
+
+$$u=v-(t-r)\,\frac{du}{dt}$$
+
+Le membre de droite ne contient plus que $v$, dont on connaît une cible, et une dérivée du réseau lui-même. Sur ImageNet 256×256, en une évaluation et sans teacher, la FID est de 3,43.
+:::
+
+::: {.aparte titre="DMD et DMD2 : réduire une divergence avec deux scores"}
+Le student $G_\theta$ transforme un bruit $z$ en image. On veut réduire $D_{KL}(p_{student}\,\Vert\,p_{teacher})$ à tous les niveaux de bruit. À une pondération près, son gradient ne contient que des scores :
+
+$$\nabla_\theta D_{KL}=\mathbb E\Big[\big(\nabla\log p_{student}(x_t)-\nabla\log p_{teacher}(x_t)\big)^\top\,\partial_\theta x_t\Big],\qquad x_t=a_t\,G_\theta(z)+s_t\,\varepsilon$$
+
+Le teacher donne le second score. Pour le premier, on entraîne en parallèle un débruiteur sur les images du student. Cette divergence pénalise peu l'oubli de modes : DMD ajoute donc une régression LPIPS vers des images du teacher. DMD2 la remplace par un discriminateur entraîné sur de vraies images, ce qui permet au student de corriger les erreurs du teacher. Sur ImageNet 64×64, en une évaluation, la FID passe de 2,62 à 1,51, puis à 1,28 avec un entraînement plus long. En 511 évaluations, le teacher atteint 2,32 avec l'ODE et 1,36 avec la SDE.
+:::
+:::
+
+::: {.aparte #notations titre="Notations de la page"}
+::: tableau
+| Symbole | Sens |
+|:--|:--|
+| $a_t=\sqrt{\bar\alpha_t}$, $s_t=\sqrt{1-\bar\alpha_t}$ | amplitudes de l'image et du bruit dans $x_t$ |
+| $q_t$ | la densité de $x_t$, c'est-à-dire la marginale $q(x_t)$ |
+| $\varepsilon^\star(x,t)=\mathbb E[\varepsilon\mid x_t=x]$ | la meilleure prédiction du bruit, dont $\varepsilon_\theta$ est l'estimation |
+| $\hat x_0$ | l'image estimée à partir du bruit prédit |
+| $r<t$ | le timestep d'arrivée et celui de départ d'une transition |
+| $\bar x=x_t/a_t$, $\nu=s_t/a_t$ | l'état sans atténuation, et l'amplitude du bruit rapportée à celle de l'image |
+| $\ell=\log(a_t/s_t)=-\log\nu$ | le demi log‑SNR |
+:::
+:::
+
+::: retenir
+- **DDIM** : l'entraînement ne fait intervenir que les lois $q(x_t\mid x_0)$. DDIM les conserve avec une transition déterministe, qui supporte de grands sauts : le même réseau génère en 20 à 100 évaluations.
+- **Transition de DDIM** : $x_r=\sqrt{\bar\alpha_r}\,\hat x_0+\sqrt{1-\bar\alpha_r}\,\varepsilon_\theta$, pour tout $r<t$. Sans bruit ajouté, $x_T$ détermine l'image.
+- **Score** : $\nabla\log q_t(x)=-\varepsilon^\star(x,t)/\sqrt{1-\bar\alpha_t}$. Prédire le bruit, c'est estimer le score de chaque marginale.
+- **Équations inverses** : la SDE du forward process s'inverse par la reverse SDE, dont DDPM est la version discrète, ou par la probability flow ODE. Elles ont les mêmes marginales $q_t$, pas les mêmes trajectoires, et une seule inconnue, le score.
+- **Solvers** : avec $\bar x=x/\sqrt{\bar\alpha_t}$ et $\nu=\sqrt{(1-\bar\alpha_t)/\bar\alpha_t}$, générer revient à intégrer $d\bar x/d\nu=\varepsilon_\theta$. DDIM en est le schéma d'Euler, d'ordre 1. DPM‑Solver++ 2M est d'ordre 2 pour le même coût par pas.
+:::
+
+::: suivant
+Avec les samplers de cette page, un réseau qui prédit le bruit génère une image en quelques dizaines d'évaluations au lieu de 1000. [La page suivante](reseau.html) construit ce réseau.
+:::
+
+## Sources
+
+- [Song, Meng et Ermon, 2020](https://arxiv.org/abs/2010.02502) : DDIM. Les FID citées viennent de leur tableau 1.
+- [Song et al., 2020](https://arxiv.org/abs/2011.13456), pour la formulation en équations différentielles, et le [billet de Yang Song](https://yang-song.net/blog/2021/score/), une introduction complète au score.
+- [DPM‑Solver](https://arxiv.org/abs/2206.00927), [DPM‑Solver++](https://arxiv.org/abs/2211.01095), et EDM, [Karras et al., 2022](https://arxiv.org/abs/2206.00364), pour le preconditioning et le placement des pas.
+- [NCSN, 2019](https://arxiv.org/abs/1907.05600), pour la dynamique de Langevin à plusieurs niveaux de bruit.

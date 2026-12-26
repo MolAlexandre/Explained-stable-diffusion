@@ -1,0 +1,733 @@
+---
+title: "DDPM : forward et reverse process"
+description: "DDPM apprend à inverser une chaîne de Markov qui bruite progressivement les données. On démontre que maximiser une borne inférieure de la log‑vraisemblance revient, à une pondération près, à prédire ce bruit par moindres carrés."
+page: debruiter
+racine: ""
+repo: [ddpm/noise_scheduler.py, ddpm/diffusion.py, stable_diffusion/utils/ema.py]
+papier: [{ nom: "Ho et al., 2020", url: "https://arxiv.org/abs/2006.11239" }]
+---
+
+## Forward process {#bruiter n="1" grand="1"}
+
+{{< figure chaine "En haut, une image à cinq timesteps : le forward process la bruite, de $x_0$ à $x_T$ ; le reverse process part d'un bruit et remonte la chaîne. En bas, la distribution de chaque état, schématisée en deux dimensions : un point est une image, le point jaune est celle du dessus." >}}
+
+::: pourquoi
+- **Le problème.** On veut générer de nouvelles images, c'est-à-dire échantillonner la distribution $q(x_0)$ des données. Or $q(x_0)$ est inconnue : on n'en possède que des échantillons, les images d'entraînement.
+- **L'idée.** Relier $q(x_0)$ à une gaussienne par une chaîne de Markov fixée, dont chaque transition ajoute un peu de bruit. Si ce bruit est assez faible, les transitions inverses sont elles aussi presque gaussiennes, et l'on peut les apprendre.
+- **Ce qu'on y gagne.** $q(x_t\mid x_0)$ a une forme fermée : un seul tirage donne $x_t$, pour tout $t$. Le bruit ajouté, qui est connu, sert de cible à une régression.
+:::
+
+### Un processus de diffusion {#processus}
+
+Soit $x_0\in\mathbb R^d$ une image, tirée d'une distribution inconnue $q(x_0)$. Le forward process la bruite en $T$ transitions : chacune atténue légèrement l'état précédent et lui ajoute un peu de bruit gaussien. Pour $T$ assez grand, la loi de $x_T$ est très proche de $\mathcal N(0,I)$, quelle que soit l'image de départ. Le forward process est fixé, sans paramètre à apprendre ; seul le reverse process, de $x_T$ vers $x_0$, est appris.
+
+Le terme de *diffusion* vient de la physique, où il désigne l'étalement progressif d'une substance, comme une goutte d'encre dans l'eau. En probabilités, un **processus de diffusion** est un processus aléatoire, markovien et à trajectoires continues. On retrouve ces trois propriétés dans DDPM :
+
+- **Aléatoire.** Chaque transition ajoute un nouveau bruit : une même image peut donc suivre une infinité de trajectoires.
+- **Markovien.** Sachant $x_{t-1}$, $x_t$ ne dépend pas des états antérieurs. Il suffit donc de définir les transitions $q(x_t\mid x_{t-1})$.
+- **À trajectoires continues.** DDPM en est une version discrète : $T=1000$ transitions, dont chacune modifie peu l'état. La page [Échantillonner](echantillonner.html#du-pas-a-lequation) traite la limite en temps continu.
+
+La distribution des images est ainsi transformée en une gaussienne par une suite de transitions simples et fixées. Dans un [VAE](latent.html#vae), ce passage se fait en une seule fois, par un encodeur appris.
+
+### La transition gaussienne
+
+::: {.definition #processus-direct}
+**Définition 1.1 (forward process).** Soit $\beta_1,\dots,\beta_T\in\,]0,1[$ des variances fixées à l'avance, et $\alpha_t=1-\beta_t$. Le forward process est la chaîne de Markov issue de $x_0\sim q(x_0)$, de transitions $q(x_t\mid x_{t-1})=\mathcal N\big(x_t;\ \sqrt{\alpha_t}\,x_{t-1},\ \beta_tI\big)$, c'est-à-dire
+
+$$x_t=\sqrt{\alpha_t}\,x_{t-1}+\sqrt{\beta_t}\;\varepsilon_t,\qquad\varepsilon_t\sim\mathcal N(0,I)$$
+
+où les bruits $\varepsilon_t$ sont indépendants entre eux et de $x_0$.
+:::
+
+Le premier terme atténue l'état précédent, le second ajoute un bruit de variance $\beta_t$. **Pourquoi lier ces deux coefficients ?** Le bruit est indépendant d'un pixel à l'autre : on peut donc raisonner en une dimension. On compare trois réglages de la transition plus générale $x_t=a\,x_{t-1}+b\,\varepsilon_t$.
+
+{{< figure transitions "Chaque ligne part des mêmes données et leur applique la même transition 1, 10, 50 puis 200 fois, de gauche à droite. La courbe est la distribution obtenue, le pointillé la gaussienne standard que l'on veut atteindre." >}}
+
+Deux conditions apparaissent. **L'atténuation doit compenser le bruit ajouté** : sans elle, la variance diverge (première ligne). Avec $a^2+b^2=1$, soit $\alpha_t+\beta_t=1$, des données de variance 1 gardent cette variance à chaque timestep. **Le bruit ajouté doit être faible** : sinon les données disparaissent dès la première transition (deuxième ligne), et inverser cette transition revient presque à échantillonner $q(x_0)$ directement.
+
+::: {.preuve #preuve-alpha-beta titre="Démonstration : $x_k=a\\,x_{k-1}+b\\,\varepsilon_k$ tend vers $\mathcal N(0,I)$ si et seulement si $a^2+b^2=1$" idee="On déroule la récurrence jusqu'à $x_0$ : la variance du bruit accumulé est une somme géométrique."}
+On prend deux coefficients constants $a,b>0$ sans lien entre eux, $x_k=a\,x_{k-1}+b\,\varepsilon_k$, et on déroule la chaîne jusqu'à $x_0$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_k$ | $=a\,(a\,x_{k-2}+b\,\varepsilon_{k-1})+b\,\varepsilon_k$ | on remplace $x_{k-1}$ |
+| | $=a^kx_0+b\sum_{j=0}^{k-1}a^{j}\,\varepsilon_{k-j}$ | on répète jusqu'à $x_0$ |
+| variance du bruit | $=b^2\sum_{j=0}^{k-1}a^{2j}$ | bruits indépendants : les variances s'ajoutent |
+| | $=b^2\,\frac{1-a^{2k}}{1-a^2}$ | somme géométrique, si $a\ne1$ |
+:::
+
+Si $a\ge1$, cette variance diverge. Si $a<1$, elle tend vers $\frac{b^2}{1-a^2}$ et $a^kx_0$ tend vers 0 : la loi de $x_k$ converge vers $\mathcal N\big(0,\tfrac{b^2}{1-a^2}I\big)$, quelle que soit celle de $x_0$. La limite est $\mathcal N(0,I)$ si et seulement si $b^2=1-a^2$. Avec $a^2=\alpha$ et $b^2=\beta$, c'est $\beta=1-\alpha$.
+:::
+
+### Étape 1 : de $x_0$ à $x_t$ en une seule fois {#etape-1}
+
+Une composition de transitions gaussiennes linéaires est encore une gaussienne. La loi de $x_t$ sachant $x_0$ se calcule donc explicitement, et l'on échantillonne $x_t$ sans passer par $x_1,\dots,x_{t-1}$. C'est la première étape de la [démonstration](#plan).
+
+:::: {.proposition #forme-fermee}
+**Proposition 1.2 (forme fermée).** Soit $\bar\alpha_t=\prod_{i=1}^{t}\alpha_i$, avec $\bar\alpha_0=1$. Pour tout $1\le t\le T$, $q(x_t\mid x_0)=\mathcal N\big(x_t;\ \sqrt{\bar\alpha_t}\,x_0,\ (1-\bar\alpha_t)I\big)$, c'est-à-dire
+
+::: cle
+$$x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\varepsilon,\qquad\varepsilon\sim\mathcal N(0,I)$$
+:::
+::::
+
+::: {.preuve .ouverte #preuve-forme-fermee titre="Démonstration de la proposition 1.2" idee="Par récurrence. À chaque transition, le bruit déjà accumulé et le bruit ajouté sont deux gaussiennes indépendantes : on les réunit en une seule."}
+::: lemme
+**Lemme (somme de gaussiennes).** *La somme de deux gaussiennes indépendantes est une gaussienne, et leurs variances s'ajoutent.* Soit $\varepsilon_1,\varepsilon_2\sim\mathcal N(0,I)$ indépendants et $\sigma_1,\sigma_2\ge0$. Alors $\sigma_1\varepsilon_1+\sigma_2\varepsilon_2$ a la loi de $\sqrt{\sigma_1^2+\sigma_2^2}\;\bar\varepsilon$, avec $\bar\varepsilon\sim\mathcal N(0,I)$. En effet, les fonctions caractéristiques se multiplient : $e^{-\frac12\sigma_1^2\lVert u\rVert^2}\,e^{-\frac12\sigma_2^2\lVert u\rVert^2}=e^{-\frac12(\sigma_1^2+\sigma_2^2)\lVert u\rVert^2}$.
+:::
+
+**Initialisation, $t=1$.** C'est la définition de la première transition, car $\bar\alpha_1=\alpha_1$.
+
+**Passage de $t-1$ à $t$.** On suppose $x_{t-1}=\sqrt{\bar\alpha_{t-1}}\,x_0+\sqrt{1-\bar\alpha_{t-1}}\;\bar\varepsilon_{t-1}$, avec $\bar\varepsilon_{t-1}\sim\mathcal N(0,I)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_t$ | $=\sqrt{\alpha_t}\,x_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t$ | définition 1.1 |
+| | $=\sqrt{\alpha_t}\big(\sqrt{\bar\alpha_{t-1}}\,x_0+\sqrt{1-\bar\alpha_{t-1}}\,\bar\varepsilon_{t-1}\big)+\sqrt{1-\alpha_t}\,\varepsilon_t$ | hypothèse de récurrence |
+| | $=\sqrt{\alpha_t\bar\alpha_{t-1}}\,x_0+\sqrt{\alpha_t(1-\bar\alpha_{t-1})}\,\bar\varepsilon_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t$ | on développe |
+| | $=\sqrt{\bar\alpha_t}\,x_0+\sqrt{\alpha_t(1-\bar\alpha_{t-1})}\,\bar\varepsilon_{t-1}+\sqrt{1-\alpha_t}\,\varepsilon_t$ | $\alpha_t\bar\alpha_{t-1}=\bar\alpha_t$ |
+:::
+
+Le bruit $\bar\varepsilon_{t-1}$ ne dépend que de $\varepsilon_1,\dots,\varepsilon_{t-1}$ : il est indépendant de $\varepsilon_t$ et de $x_0$. Le lemme réunit donc les deux derniers termes en un bruit de variance
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)$ | $=\alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t$ | on développe |
+| | $=1-\alpha_t\bar\alpha_{t-1}$ | les $\alpha_t$ s'annulent |
+| | $=1-\bar\alpha_t$ | définition de $\bar\alpha_t$ |
+:::
+
+d'où $x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\bar\varepsilon_t$. En partant de $x_s$ avec $s<t$ au lieu de $x_0$, le même calcul donne la même formule, où $\bar\alpha_t$ est remplacé par $\bar\alpha_t/\bar\alpha_s$.
+:::
+
+Le coefficient $\sqrt{\bar\alpha_t}$ mesure ce qui reste de l'image, et $\sqrt{1-\bar\alpha_t}$ l'amplitude du bruit $\varepsilon$, accumulé depuis $x_0$ et non ajouté par la dernière transition. C'est la seule formule du forward process dont le code a besoin : `_extract` lit ces deux coefficients, précalculés, au timestep de chaque image du batch.
+
+{{< code ddpm/noise_scheduler.py 26-31 >}}
+
+### Le noise schedule {#schedule}
+
+Il reste à choisir les $\beta_t$ : c'est le **noise schedule**. DDPM les fait croître linéairement, de $10^{-4}$ à $0{,}02$ en 1000 timesteps. Les premières transitions ajoutent donc très peu de bruit, les dernières davantage. Le reverse process fait ainsi de grandes transitions près du bruit, et de petites près de l'image, où se forment les détails.
+
+L'effet d'un schedule se lit sur le rapport signal sur bruit, $\mathrm{SNR}(t)=\bar\alpha_t/(1-\bar\alpha_t)$. Avec celui de DDPM, il vaut 1 vers $t=260$ : pour des données de variance 1, l'image et le bruit ont alors la même puissance. À la fin, $\bar\alpha_T\approx4\cdot10^{-5}$ : $x_T$ est presque un bruit pur, et la génération peut commencer par un tirage dans $\mathcal N(0,I)$.
+
+{{< figure schedules "La part de signal $\bar\alpha_t$ et le SNR pour quatre schedules. Le linéaire atteint presque le bruit pur bien avant $T$ ; le cosinus de [Nichol et Dhariwal (2021)](https://arxiv.org/abs/2102.09672) répartit mieux la perte de signal. Celui de Stable Diffusion s'arrête avant le bruit pur." >}}
+
+### Vers le débruitage {#vers-le-debruitage}
+
+Pour générer une image, il faut parcourir la chaîne en sens inverse : tirer $x_T\sim\mathcal N(0,I)$, puis $x_{t-1}$ sachant $x_t$, de $t=T$ à $t=1$. La transition inverse $q(x_{t-1}\mid x_t)$ n'est pas calculable : le reverse process l'approche par un modèle $p_\theta(x_{t-1}\mid x_t)$, entraîné sur des images bruitées par le forward process.
+
+## Reverse process {#apprendre n="2" grand="1"}
+
+{{< figure retour "Une transition du reverse process, aux coefficients près. Le réseau prédit le bruit contenu dans $x_t$ ; on en retire une partie, on ajoute un peu de bruit, et l'on obtient $x_{t-1}$. Une transition change très peu l'image : DDPM en enchaîne mille, montrées ici en accéléré. À la dernière, de $x_1$ à $x_0$, on n'ajoute pas de bruit." >}}
+
+::: pourquoi
+- **Le problème.** La transition inverse $q(x_{t-1}\mid x_t)$ dépend de $q(x_0)$, la distribution inconnue des données : on ne peut pas la calculer.
+- **L'idée.** L'approcher par une gaussienne $p_\theta(x_{t-1}\mid x_t)$ dont la moyenne est calculée par un réseau, entraîné à maximiser une borne inférieure de la log-vraisemblance, l'ELBO. La cible est la transition inverse conditionnée à $x_0$, qui a une forme fermée.
+- **Ce qu'on y gagne.** Maximiser l'ELBO revient, à une pondération près, à prédire par moindres carrés le bruit $\varepsilon$ contenu dans $x_t$. Générer une image demande cependant $T=1000$ évaluations successives du réseau.
+:::
+
+### Le plan de la démonstration {#plan}
+
+On cherche un modèle $p_\theta(x_0)$, de paramètres $\theta$, proche de $q(x_0)$ et facile à échantillonner à partir de $x_T\sim\mathcal N(0,I)$. On voudrait l'entraîner par maximum de vraisemblance, c'est-à-dire maximiser $\log p_\theta(x_0)$ sur les images. La perte de DDPM s'obtient à partir de ce critère en cinq étapes, dont la première est déjà démontrée.
+
+::: tableau
+| Étape | Résultat | Usage |
+|:--|:--|:--|
+| 1. [Forme fermée](#etape-1) | $q(x_t\mid x_0)$ est une gaussienne connue | produire $x_t$ en un tirage, et calculer le posterior de l'étape 4 |
+| 2. [Transition inverse](#transition-inverse) | $q(x_{t-1}\mid x_t)$ est presque gaussienne si $\beta_t$ est petit | prendre $p_\theta(x_{t-1}\mid x_t)$ gaussienne, et n'en apprendre que la moyenne |
+| 3. [ELBO](#elbo) | $-\log p_\theta(x_0)$ est majorée par une somme de divergences, une par timestep, et un terme de reconstruction | remplacer une vraisemblance incalculable par un critère calculable |
+| 4. [Posterior](#bon-pas) | $q(x_{t-1}\mid x_t,x_0)$ est une gaussienne connue | connaître la cible de chaque divergence |
+| 5. [Perte](#mse) | chaque divergence est, à un facteur près, une erreur quadratique sur le bruit | obtenir la perte que l'on programme |
+:::
+
+```{=html}
+<p><button type="button" class="lien" hidden data-dit="Dérouler toute la démonstration, étapes 1 à 5" data-preuves="preuve-forme-fermee preuve-gaussien preuve-borne preuve-decomposition preuve-posterieur preuve-kl-gaussiennes preuve-mse"></button></p>
+```
+
+### Étape 2 : la transition inverse {#transition-inverse}
+
+La formule de Bayes donne la transition inverse :
+
+$$q(x_{t-1}\mid x_t)=\frac{q(x_t\mid x_{t-1})\;q(x_{t-1})}{q(x_t)},\qquad q(x_t)=\int q(x_t\mid x_0)\,q(x_0)\,dx_0$$
+
+Les marginales $q(x_{t-1})$ et $q(x_t)$ demandent d'intégrer sur toute la distribution $q(x_0)$, qui est inconnue : la transition inverse n'est donc pas calculable. Le théorème suivant donne cependant sa forme quand $\beta_t$ est petit.
+
+:::: {.proposition #theoreme-inverse}
+**Théorème 1.3 (transition inverse).** Soit $x_0,\dots,x_T$ la chaîne de Markov de la [définition 1.1](#processus-direct), et $q_t$ la densité de $x_t$.
+
+(i) La suite renversée $x_T,\dots,x_0$ est une chaîne de Markov, de transitions $q(x_{t-1}\mid x_t)$.
+
+(ii) Soit $t\ge1$. On suppose $\log q_{t-1}$ de classe $\mathcal C^2$, à dérivées secondes bornées. Alors, pour tout $x_t\in\mathbb R^d$, lorsque $\beta_t\to0$ à $q_{t-1}$ fixée,
+
+::: cle
+$$\big\lVert\,q(x_{t-1}\mid x_t)-\mathcal N(x_{t-1};\,m_t,\,\beta_tI)\,\big\rVert_{VT}=O(\beta_t),\qquad m_t=\mathbb E[x_{t-1}\mid x_t]$$
+:::
+
+où $\lVert\cdot\rVert_{VT}$ est la distance en variation totale.
+::::
+
+Pour $\beta_t$ petit, la transition inverse est donc presque gaussienne, de variance $\beta_t$. L'hypothèse de (ii) est vérifiée pour tout $t\ge2$ si les données sont bornées, comme des pixels dans $[-1,1]$. Ce résultat remonte à Feller (1949), et [Sohl‑Dickstein et al. (2015)](https://arxiv.org/abs/1503.03585) en ont fait le principe des modèles de diffusion. Il justifie le choix d'un grand nombre de petites transitions, car l'inverse d'une grande transition peut avoir plusieurs modes.
+
+::: {.preuve #preuve-gaussien titre="Démonstration du théorème 1.3" idee="Quand $\beta_t$ est petit, $x_{t-1}$ reste proche de $x_t$, et $\log q(x_{t-1})$ y est presque linéaire. Un terme linéaire ajouté au logarithme d'une gaussienne déplace sa moyenne sans changer sa variance."}
+**1. Le point (i).** On applique la formule de Bayes à chaque transition.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $q(x_{0:T})$ | $=q(x_0)\displaystyle\prod_{t=1}^{T}q(x_t\mid x_{t-1})$ | chaîne de Markov |
+| | $=q(x_0)\displaystyle\prod_{t=1}^{T}\frac{q(x_{t-1}\mid x_t)\,q(x_t)}{q(x_{t-1})}$ | formule de Bayes |
+| | $=q(x_T)\displaystyle\prod_{t=1}^{T}q(x_{t-1}\mid x_t)$ | produit télescopique |
+:::
+
+C'est la factorisation d'une chaîne de Markov parcourue de $T$ à 0.
+
+**2. Centrer et réduire.** On passe au point (ii). Posons $c=x_t/\sqrt{\alpha_t}$, $v=\beta_t/\alpha_t$ et $x_{t-1}=c+\sqrt v\,z$. Alors $\lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2=\beta_t\lVert z\rVert^2$, et la formule de Bayes donne, avec $C$ indépendant de $z$,
+
+$$\log q(z\mid x_t)=-\tfrac12\lVert z\rVert^2+\log q_{t-1}(c+\sqrt v\,z)+C$$
+
+**3. Linéariser le second terme.** Soit $L$ une borne de la hessienne de $\log q_{t-1}$, et $g=\nabla\log q_{t-1}(c)$. Par la formule de Taylor,
+
+$$\log q_{t-1}(c+\sqrt v\,z)=\log q_{t-1}(c)+\sqrt v\,g^\top z+R(z),\qquad\lvert R(z)\rvert\le\tfrac{Lv}2\lVert z\rVert^2$$
+
+**4. Identifier la gaussienne.** Comme $-\frac12\lVert z\rVert^2+\sqrt v\,g^\top z=-\frac12\lVert z-\sqrt v\,g\rVert^2+C$, la densité de $z$ sachant $x_t$ est proportionnelle à $e^{R}\gamma$, où $\gamma$ est la densité de $\mathcal N(\sqrt v\,g,\,I)$. Si $R$ était nul, la transition inverse serait exactement $\mathcal N(c+vg,\ vI)$.
+
+**5. L'erreur.** Elle a trois sources, chacune en $O(\beta_t)$.
+
+- *Le reste.* Il coûte au plus $\mathbb E_\gamma\lvert e^{R}-1\rvert\,/\,\mathbb E_\gamma[e^{R}]$. Or $\lvert e^R-1\rvert\le\lvert R\rvert\,e^{\lvert R\rvert}$, dont l'espérance sous $\gamma$ est finie pour $Lv<1$, et en $O(v)$.
+- *La moyenne.* Une intégration par parties sur $z$ donne $m_t=c+v\,\mathbb E\big[\nabla\log q_{t-1}(x_{t-1})\mid x_t\big]$. Donc $\lVert m_t-(c+vg)\rVert\le vL\,\mathbb E\big[\lVert x_{t-1}-c\rVert\mid x_t\big]=O(\beta_t^{3/2})$, soit $O(\beta_t)$ rapporté à l'écart-type.
+- *La variance.* $v=\beta_t+O(\beta_t^2)$ : l'erreur relative est un $O(\beta_t)$.
+
+**Remarque.** L'approximation demande que $\beta_t$ soit petit devant $1-\bar\alpha_{t-1}$. Avec le schedule de DDPM, le rapport vaut 1,2 à $t=2$, 0,09 à $t=20$ et 0,02 à $t=100$. En dérivant $q_t(x_t)=\int q(x_t\mid x_{t-1})\,q_{t-1}(x_{t-1})\,dx_{t-1}$, on obtient aussi $m_t=\frac1{\sqrt{\alpha_t}}\big(x_t+\beta_t\nabla\log q_t(x_t)\big)$ : la moyenne est donnée par le [score](echantillonner.html#score) de $q_t$. En temps continu, ce résultat devient la [reverse SDE](echantillonner.html#prop-retours).
+:::
+
+On approche donc la loi inconnue $q(x_{t-1}\mid x_t)$ par une gaussienne $p_\theta(x_{t-1}\mid x_t)$, dont un réseau calcule la moyenne. Le modèle est ainsi une chaîne de Markov de même forme que la chaîne inverse.
+
+::: {.definition #modele-inverse}
+**Définition 1.4 (reverse process).** En notant $x_{0:T}=(x_0,\dots,x_T)$, le modèle est la chaîne de Markov
+
+$$p_\theta(x_{0:T})=p(x_T)\prod_{t=1}^{T}p_\theta(x_{t-1}\mid x_t),\qquad p(x_T)=\mathcal N(0,I)$$
+
+$$p_\theta(x_{t-1}\mid x_t)=\mathcal N\big(x_{t-1};\ \mu_\theta(x_t,t),\ \sigma_t^2I\big)$$
+
+où la moyenne $\mu_\theta$ est calculée par un réseau de neurones de paramètres $\theta$, et où les variances $\sigma_t^2$ sont fixées à l'avance.
+:::
+
+Fixer la variance évite de prédire une matrice de covariance de taille $d\times d$ ; sa valeur sera choisie à l'étape 4. Chaque transition est gaussienne, mais $p_\theta(x_0)$ ne l'est pas : $\mu_\theta$ n'est pas linéaire en $x_t$, et la composition de mille transitions peut représenter une distribution complexe.
+
+### Étape 3 : l'ELBO {#elbo}
+
+La vraisemblance $p_\theta(x_0)=\int p_\theta(x_{0:T})\,dx_{1:T}$ est une intégrale sur toutes les trajectoires, que l'on ne sait pas calculer. On maximise à la place une borne inférieure, l'**ELBO** (*evidence lower bound*). La construction est celle d'un [VAE](latent.html#vae), à deux différences près : les variables latentes sont $x_1,\dots,x_T$, et l'encodeur, qui est ici le forward process, est fixé.
+
+On mesure l'écart entre deux lois par la divergence de Kullback‑Leibler, $D_{KL}(q\,\Vert\,p)=\mathbb E_q\big[\log\frac{q}{p}\big]$. Elle est positive, et nulle seulement si $q=p$.
+
+::: {.proposition #prop-elbo}
+**Proposition 1.5 (ELBO).** On note $\mathbb E_q$ l'espérance sous $q(x_{1:T}\mid x_0)$. Pour tout $x_0$ et tout $\theta$,
+
+$$\log p_\theta(x_0)\ \ge\ \mathrm{ELBO}(x_0)=\mathbb E_q\!\left[\log\frac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]$$
+
+et l'écart entre les deux membres est $D_{KL}\big(q(x_{1:T}\mid x_0)\,\Vert\,p_\theta(x_{1:T}\mid x_0)\big)$.
+:::
+
+::: {.preuve .ouverte #preuve-borne titre="Démonstration de la proposition 1.5" idee="On multiplie et divise par $q$ pour faire apparaître une espérance sous le forward process, puis on échange logarithme et espérance (inégalité de Jensen)."}
+**La borne.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\log p_\theta(x_0)$ | $=\log\displaystyle\int p_\theta(x_{0:T})\,dx_{1:T}$ | on intègre les variables latentes |
+| | $=\log\displaystyle\int q(x_{1:T}\mid x_0)\,\frac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\,dx_{1:T}$ | on multiplie par $q/q=1$ |
+| | $=\log\ \mathbb E_q\!\left[\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]$ | définition de l'espérance |
+| | $\ge\ \mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]=\mathrm{ELBO}(x_0)$ | Jensen : le logarithme est concave |
+:::
+
+**L'écart.** Comme $\log p_\theta(x_0)$ ne dépend pas de $x_{1:T}$, son espérance sous $q$ est lui-même.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\log p_\theta(x_0)$ | $=\mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{p_\theta(x_{1:T}\mid x_0)}\right]$ | loi conditionnelle |
+| | $=\mathbb E_q\!\left[\log\dfrac{p_\theta(x_{0:T})}{q(x_{1:T}\mid x_0)}\right]+\mathbb E_q\!\left[\log\dfrac{q(x_{1:T}\mid x_0)}{p_\theta(x_{1:T}\mid x_0)}\right]$ | on multiplie et divise par $q$ |
+| | $=\mathrm{ELBO}(x_0)+D_{KL}\big(q(x_{1:T}\mid x_0)\,\Vert\,p_\theta(x_{1:T}\mid x_0)\big)$ | définitions |
+:::
+:::
+
+On maximise donc un minorant de la log-vraisemblance. Celle-ci peut toutefois baisser lors d'une mise à jour, si l'écart diminue plus que la borne n'augmente.
+
+**Décomposer l'ELBO.** On veut écrire $-\mathrm{ELBO}$ comme une somme de divergences, une par timestep, plus un terme de reconstruction. Or les transitions du modèle donnent $x_{t-1}$ sachant $x_t$, et celles du forward process $x_t$ sachant $x_{t-1}$. On inverse donc les transitions du forward process par la formule de Bayes, en conditionnant par $x_0$ pour que toutes les lois soient calculables. Ce conditionnement est permis par la propriété de Markov : $q(x_t\mid x_{t-1})=q(x_t\mid x_{t-1},x_0)$.
+
+::: {.proposition #decomposition}
+**Proposition 1.6 (décomposition).** Pour tout $x_0$, $\displaystyle-\mathrm{ELBO}(x_0)=L_T+\sum_{t=2}^{T}L_{t-1}+L_0$, où $L_T$, $L_{t-1}$ et $L_0$ sont définis dans le tableau.
+:::
+
+::: tableau
+| Terme | Expression | Rôle |
+|:--|:--|:--|
+| $L_T$ | $D_{KL}\big(q(x_T\mid x_0)\,\Vert\,p(x_T)\big)$ | écart entre la fin de la chaîne et $\mathcal N(0,I)$. Sans paramètre, et négligeable puisque $\bar\alpha_T\approx0$ |
+| $L_{t-1}$ | $\mathbb E_q\,D_{KL}\big(q(x_{t-1}\mid x_t,x_0)\,\Vert\,p_\theta(x_{t-1}\mid x_t)\big)$ | écart entre la transition du modèle et la transition inverse conditionnée à $x_0$ : **c'est le terme que l'on minimise** |
+| $L_0$ | $-\,\mathbb E_q\log p_\theta(x_0\mid x_1)$ | reconstruction de l'image à la dernière transition |
+:::
+
+::: {.preuve #preuve-decomposition titre="Démonstration de la proposition 1.6" idee="On inverse les transitions de $q$ par la formule de Bayes, en conditionnant par $x_0$. Les lois $q(x_t\mid x_0)$ forment alors une somme télescopique."}
+**1. Remplacer par les définitions 1.1 et 1.4**, $q(x_{1:T}\mid x_0)=\prod_t q(x_t\mid x_{t-1})$ et $p_\theta(x_{0:T})=p(x_T)\prod_t p_\theta(x_{t-1}\mid x_t)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathrm{ELBO}$ | $=\mathbb E_q\!\left[\log\dfrac{p(x_T)\prod_{t=1}^{T}p_\theta(x_{t-1}\mid x_t)}{\prod_{t=1}^{T}q(x_t\mid x_{t-1})}\right]$ | définitions |
+| | $=\mathbb E_q\!\left[\log p(x_T)+\displaystyle\sum_{t=1}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}\right]$ | le logarithme change les produits en sommes |
+| | $=\mathbb E_q\!\left[\log p(x_T)+\log\dfrac{p_\theta(x_0\mid x_1)}{q(x_1\mid x_0)}+\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}\right]$ | on isole $t=1$ |
+:::
+
+**2. Inverser les transitions de $q$.** Pour $t\ge2$, on ajoute $x_0$ au conditionnement, puis on applique la formule de Bayes :
+
+$$q(x_t\mid x_{t-1})=q(x_t\mid x_{t-1},x_0)=\frac{q(x_{t-1}\mid x_t,x_0)\;q(x_t\mid x_0)}{q(x_{t-1}\mid x_0)}$$
+
+À $t=1$, le conditionnement porte déjà sur $x_0$ : c'est pourquoi on a isolé ce terme.
+
+**3. Substituer et séparer.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_t\mid x_{t-1})}$ | $=\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)\;q(x_{t-1}\mid x_0)}{q(x_{t-1}\mid x_t,x_0)\;q(x_t\mid x_0)}$ | point 2 |
+| | $=\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\sum_{t=2}^{T}\log\frac{q(x_{t-1}\mid x_0)}{q(x_t\mid x_0)}$ | $\log(uv)=\log u+\log v$ |
+| | $=\displaystyle\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\log\frac{q(x_1\mid x_0)}{q(x_T\mid x_0)}$ | somme télescopique |
+:::
+
+La seconde somme se simplifie parce que chaque dénominateur est le numérateur du terme suivant. Pour $T=4$ :
+
+$$\log\frac{q(x_1\mid x_0)}{\cancel{q(x_2\mid x_0)}}+\log\frac{\cancel{q(x_2\mid x_0)}}{\cancel{q(x_3\mid x_0)}}+\log\frac{\cancel{q(x_3\mid x_0)}}{q(x_4\mid x_0)}=\log\frac{q(x_1\mid x_0)}{q(x_4\mid x_0)}$$
+
+**4. Rassembler.** Les deux $q(x_1\mid x_0)$ s'annulent :
+
+$$\mathrm{ELBO}=\mathbb E_q\!\left[\log\frac{p(x_T)}{q(x_T\mid x_0)}+\sum_{t=2}^{T}\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}+\log p_\theta(x_0\mid x_1)\right]$$
+
+**5. Reconnaître des divergences.** Le premier terme est $-L_T$ et le dernier $-L_0$. Pour chaque terme de la somme, on prend l'espérance en deux temps : sur $x_{t-1}$ à $x_t$ fixé, puis sur $x_t$.
+
+$$\mathbb E_{q(x_t\mid x_0)}\underbrace{\mathbb E_{q(x_{t-1}\mid x_t,x_0)}\!\left[\log\frac{p_\theta(x_{t-1}\mid x_t)}{q(x_{t-1}\mid x_t,x_0)}\right]}_{-D_{KL}\left(q(x_{t-1}\mid x_t,x_0)\,\Vert\,p_\theta(x_{t-1}\mid x_t)\right)}=-L_{t-1}$$
+:::
+
+L'ELBO est ainsi une somme de termes, un par timestep, que l'on estime en tirant $t$ au hasard. Il reste à calculer la cible, $q(x_{t-1}\mid x_t,x_0)$.
+
+### Étape 4 : le posterior $q(x_{t-1}\mid x_t,x_0)$ {#bon-pas}
+
+La transition inverse n'était pas calculable à cause des marginales (étape 2). Conditionnée à $x_0$, elle le devient, car la formule de Bayes ne contient plus que la transition du forward process et la forme fermée de l'étape 1, toutes gaussiennes :
+
+$$q(x_{t-1}\mid x_t,x_0)=\frac{q(x_t\mid x_{t-1})\;q(x_{t-1}\mid x_0)}{q(x_t\mid x_0)}$$
+
+où l'on a utilisé la propriété de Markov, $q(x_t\mid x_{t-1},x_0)=q(x_t\mid x_{t-1})$.
+
+::: {.proposition #posterieur}
+**Proposition 1.7 (posterior).** Pour $t\ge2$, $q(x_{t-1}\mid x_t,x_0)=\mathcal N\big(x_{t-1};\ \tilde\mu_t(x_t,x_0),\ \tilde\beta_tI\big)$ avec
+
+$$\tilde\mu_t(x_t,x_0)=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\,x_0+\frac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\,x_t,\qquad\tilde\beta_t=\frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\,\beta_t$$
+:::
+
+::: {.preuve #preuve-posterieur titre="Démonstration de la proposition 1.7" idee="Le logarithme d'un produit de gaussiennes est un polynôme de degré 2 en $x_{t-1}$ : ses coefficients donnent la variance et la moyenne."}
+**1. Passer au logarithme.** Une gaussienne $\mathcal N(m,vI)$ a pour log‑densité $-\frac1{2v}\lVert x-m\rVert^2$, plus une constante. On cherche une loi en $x_{t-1}$ : tout ce qui n'en dépend pas va dans $C$, en particulier le dénominateur entier.
+
+$$\begin{aligned}\log q(x_{t-1}\mid x_t,x_0)=&-\frac{\lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2}{2(1-\alpha_t)}\\&-\frac{\lVert x_{t-1}-\sqrt{\bar\alpha_{t-1}}\,x_0\rVert^2}{2(1-\bar\alpha_{t-1})}+C\end{aligned}$$
+
+**2. Développer les deux carrés.** Les termes barrés ne contiennent pas $x_{t-1}$ et rejoignent $C$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\lVert x_t-\sqrt{\alpha_t}\,x_{t-1}\rVert^2$ | $=\cancel{\lVert x_t\rVert^2}-2\sqrt{\alpha_t}\,x_t^\top x_{t-1}+\alpha_t\lVert x_{t-1}\rVert^2$ | premier carré |
+| $\lVert x_{t-1}-\sqrt{\bar\alpha_{t-1}}\,x_0\rVert^2$ | $=\lVert x_{t-1}\rVert^2-2\sqrt{\bar\alpha_{t-1}}\,x_0^\top x_{t-1}+\cancel{\bar\alpha_{t-1}\lVert x_0\rVert^2}$ | second carré |
+:::
+
+**3. Regrouper** les termes quadratiques, puis les termes linéaires.
+
+$$\log q(x_{t-1}\mid x_t,x_0)=-\tfrac12\,A\,\lVert x_{t-1}\rVert^2+B^\top x_{t-1}+C$$
+
+$$A=\frac{\alpha_t}{1-\alpha_t}+\frac{1}{1-\bar\alpha_{t-1}},\qquad B=\frac{\sqrt{\alpha_t}}{1-\alpha_t}\,x_t+\frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}\,x_0$$
+
+**4. Identifier la gaussienne.** Celle de moyenne $m$ et de variance $v$ s'écrit
+
+$$-\tfrac1{2v}\lVert x-m\rVert^2=-\tfrac12\cdot\tfrac1v\,\lVert x\rVert^2+\tfrac1v\,m^\top x+C$$
+
+On identifie : $\dfrac1v=A$ et $\dfrac{m}{v}=B$. Donc $\tilde\beta_t=\dfrac1A$ et $\tilde\mu_t=\tilde\beta_t\,B$.
+
+**5. La variance.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $A$ | $=\dfrac{\alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)}{(1-\alpha_t)(1-\bar\alpha_{t-1})}$ | même dénominateur |
+| | $=\dfrac{1-\bar\alpha_t}{(1-\alpha_t)(1-\bar\alpha_{t-1})}$ | numérateur calculé à l'étape 1 |
+| $\tilde\beta_t=\dfrac1A$ | $=\dfrac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\,\beta_t$ | on inverse, $1-\alpha_t=\beta_t$ |
+:::
+
+**6. La moyenne**, coefficient par coefficient dans $\tilde\beta_t\,B$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| devant $x_t$ | $\dfrac{(1-\alpha_t)(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{\alpha_t}}{1-\alpha_t}=\dfrac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}$ | $1-\alpha_t$ se simplifie |
+| devant $x_0$ | $\dfrac{(1-\alpha_t)(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}=\dfrac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}$ | $1-\bar\alpha_{t-1}$ se simplifie |
+:::
+:::
+
+La moyenne $\tilde\mu_t$ est une combinaison linéaire de l'image $x_0$ et de l'état $x_t$. Le poids de $x_0$ vaut 0,545 pour $t=2$ et 0,00013 pour $t=1000$ : à fort bruit, une transition change peu l'état, et $\tilde\mu_t$ reste voisine de $x_t$. À $t=1$, la variance $\tilde\beta_1$ est nulle, puisque l'état suivant est $x_0$ lui-même.
+
+**Le choix de $\sigma_t^2$.** On peut maintenant fixer la variance du modèle. Si la variance des données ne dépasse pas 1, celle de la vraie transition inverse est en moyenne comprise entre $\tilde\beta_t$ et $\beta_t$ ([démonstration](#preuve-variance)). DDPM essaie ces deux valeurs, qui diffèrent de moins de 2 % à partir de $t=100$. Mon code prend $\tilde\beta_t$.
+
+La cible est donc connue, et les deux lois de chaque divergence sont gaussiennes. Il reste à calculer cette divergence, puis à éliminer $x_0$ de la cible : cette image est connue à l'entraînement, mais pas à la génération.
+
+### Étape 5 : de la divergence à la perte {#mse}
+
+**De la divergence à un écart entre moyennes.** La divergence entre deux gaussiennes isotropes a une forme fermée (lemme 1.8). Comme les variances sont fixées, seul l'écart entre les moyennes dépend de $\theta$ :
+
+$$L_{t-1}=\frac1{2\sigma_t^2}\,\mathbb E_q\,\lVert\tilde\mu_t(x_t,x_0)-\mu_\theta(x_t,t)\rVert^2+C_t$$
+
+où $C_t$ ne dépend pas de $\theta$.
+
+::: {.preuve #preuve-kl-gaussiennes titre="Démonstration : la divergence entre deux gaussiennes (lemme 1.8)" idee="On écrit $z-\mu_2=(z-\mu_1)+(\mu_1-\mu_2)$ : deux moments de $z$ suffisent."}
+::: lemme
+**Lemme 1.8.** Soit $\mu_1,\mu_2\in\mathbb R^d$ et $\sigma_1,\sigma_2>0$. Alors
+
+$$D_{KL}\big(\mathcal N(\mu_1,\sigma_1^2I)\,\Vert\,\mathcal N(\mu_2,\sigma_2^2I)\big)=\frac12\left[d\log\frac{\sigma_2^2}{\sigma_1^2}-d+d\,\frac{\sigma_1^2}{\sigma_2^2}+\frac{\lVert\mu_1-\mu_2\rVert^2}{\sigma_2^2}\right]$$
+:::
+
+On prend l'espérance de $\log\frac{p_1(z)}{p_2(z)}$ pour $z\sim\mathcal N(\mu_1,\sigma_1^2I)$ : il suffit de deux moments de $z$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $D_{KL}$ | $=\dfrac d2\log\dfrac{\sigma_2^2}{\sigma_1^2}-\dfrac{\mathbb E\lVert z-\mu_1\rVert^2}{2\sigma_1^2}+\dfrac{\mathbb E\lVert z-\mu_2\rVert^2}{2\sigma_2^2}$ | logarithme des deux densités |
+| $\mathbb E\lVert z-\mu_1\rVert^2$ | $=d\,\sigma_1^2$ | variance de $z$ |
+| $\mathbb E\lVert z-\mu_2\rVert^2$ | $=d\,\sigma_1^2+\lVert\mu_1-\mu_2\rVert^2$ | $z-\mu_2=(z-\mu_1)+(\mu_1-\mu_2)$, terme croisé nul |
+:::
+
+**Application à $L_{t-1}$.** On prend $\mu_1=\tilde\mu_t$, $\sigma_1^2=\tilde\beta_t$, $\mu_2=\mu_\theta$ et $\sigma_2^2=\sigma_t^2$. La constante $C_t$ réunit les trois premiers termes. Elle est nulle si $\sigma_t^2=\tilde\beta_t$.
+
+**Application à $L_T$.** On prend $\mu_1=\sqrt{\bar\alpha_T}\,x_0$, $\sigma_1^2=1-\bar\alpha_T$, $\mu_2=0$ et $\sigma_2^2=1$. Comme les pixels sont dans $[-1,1]$, $\lVert x_0\rVert^2\le d$ et l'on obtient $L_T\le-\frac d2\log(1-\bar\alpha_T)$, soit $3\cdot10^{-5}$ bit par dimension avec le schedule de DDPM. Partir de $\mathcal N(0,I)$ est donc légitime.
+:::
+
+**De la moyenne au bruit.** La cible $\tilde\mu_t$ dépend de $x_0$. Or $x_0=\big(x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon\big)/\sqrt{\bar\alpha_t}$ : à $x_t$ connu, estimer $x_0$ ou $\varepsilon$ est équivalent, à une [pondération](#cibles) près. Ho et al. estiment $\varepsilon$, qui donnait de meilleures images. On donne donc à $\mu_\theta$ la forme de $\tilde\mu_t$, où $\varepsilon$ est remplacé par la sortie d'un réseau, $\varepsilon_\theta(x_t,t)$.
+
+::: {.proposition #predire-le-bruit}
+**Proposition 1.9 (prédire le bruit).** Soit $x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$, avec $\varepsilon\sim\mathcal N(0,I)$. Alors
+
+$$\tilde\mu_t=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon\Big)$$
+
+Si l'on paramètre de même la moyenne du modèle,
+
+$$\mu_\theta(x_t,t)=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\Big)$$
+
+alors, à une constante indépendante de $\theta$ près,
+
+$$L_{t-1}=\frac{\beta_t^2}{2\sigma_t^2\,\alpha_t(1-\bar\alpha_t)}\ \mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2$$
+:::
+
+::: {.preuve #preuve-mse titre="Démonstration de la proposition 1.9" idee="On exprime $x_0$ en fonction de $x_t$ et de $\varepsilon$ : les deux moyennes ont alors le même terme en $x_t$. Les coefficients se simplifient grâce à $\bar\alpha_t=\alpha_t\bar\alpha_{t-1}$."}
+**1. Éliminer $x_0$.** On reporte $x_0=\dfrac{x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon}{\sqrt{\bar\alpha_t}}$ dans la [proposition 1.7](#posterieur) :
+
+$$\tilde\mu_t=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\cdot\frac{x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon}{\sqrt{\bar\alpha_t}}+\frac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\,x_t$$
+
+La suite n'utilise qu'une identité : $\bar\alpha_t=\alpha_t\bar\alpha_{t-1}$, donc $\sqrt{\bar\alpha_{t-1}}\big/\sqrt{\bar\alpha_t}=1\big/\sqrt{\alpha_t}$.
+
+**2. Le coefficient de $x_t$.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $M$ | $=\dfrac{1}{1-\bar\alpha_t}\left[\dfrac{\beta_t}{\sqrt{\alpha_t}}+\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})\right]$ | l'identité ci-dessus |
+| | $=\dfrac{\beta_t+\alpha_t(1-\bar\alpha_{t-1})}{\sqrt{\alpha_t}\,(1-\bar\alpha_t)}$ | $1/\sqrt{\alpha_t}$ en facteur |
+| | $=\dfrac{(1-\alpha_t)+\alpha_t-\bar\alpha_t}{\sqrt{\alpha_t}\,(1-\bar\alpha_t)}$ | $\beta_t=1-\alpha_t$ |
+| | $=\dfrac1{\sqrt{\alpha_t}}$ | le numérateur vaut $1-\bar\alpha_t$ |
+:::
+
+**3. Le coefficient de $\varepsilon$.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $N$ | $=-\dfrac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\cdot\dfrac{\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}}$ | lu au point 1 |
+| | $=-\dfrac{\beta_t}{\sqrt{\alpha_t}\,\sqrt{1-\bar\alpha_t}}$ | la même identité, puis $\frac{\sqrt u}{u}=\frac1{\sqrt u}$ |
+:::
+
+En factorisant $1/\sqrt{\alpha_t}$, on obtient la moyenne annoncée.
+
+**4. La perte.** Dans la différence des moyennes, les termes en $x_t$ s'annulent :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mu_\theta-\tilde\mu_t$ | $=\dfrac{1}{\sqrt{\alpha_t}}\cdot\dfrac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\big(\varepsilon-\varepsilon_\theta\big)$ | on soustrait |
+| $\lVert\mu_\theta-\tilde\mu_t\rVert^2$ | $=\dfrac{\beta_t^2}{\alpha_t(1-\bar\alpha_t)}\,\lVert\varepsilon-\varepsilon_\theta\rVert^2$ | on élève au carré |
+:::
+
+On divise par $2\sigma_t^2$.
+
+**5. Le terme $L_0$.** Si l'on évalue $p_\theta(x_0\mid x_1)$ comme une densité gaussienne, $L_0=\frac1{2\sigma_1^2}\mathbb E\lVert x_0-\mu_\theta(x_1,1)\rVert^2$ à une constante près. Or, à $t=1$, la moyenne annoncée vaut $\tilde\mu_1=x_0$, car $\bar\alpha_1=\alpha_1$. La même expression vaut donc à $t=1$, avec $\sigma_1^2=\beta_1$ : une seule perte couvre tous les timesteps.
+:::
+
+La moyenne $\mu_\theta$ retire à $x_t$ une partie du bruit prédit, puis divise par $\sqrt{\alpha_t}$, ce qui compense l'atténuation du forward process.
+
+**La perte simplifiée.** L'ELBO pondère l'erreur sur le bruit par un facteur qui dépend de $t$. Avec $\sigma_t^2=\beta_t$, il vaut 0,5 à $t=1$ et ne dépasse guère 0,01 à partir de $t=100$ : l'ELBO pondère surtout les premiers timesteps, où le bruit est imperceptible. Ho et al. remplacent ce facteur par 1.
+
+:::: {.definition #perte-simple}
+**Définition 1.10 (perte simplifiée).** Avec $t$ tiré uniformément dans $\{1,\dots,T\}$,
+
+::: cle
+$$\mathcal L_{simple}=\mathbb E_{t,x_0,\varepsilon}\Big[\big\lVert\varepsilon-\varepsilon_\theta\big(\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\ t\big)\big\rVert^2\Big]$$
+:::
+::::
+
+Cette perte n'est plus une borne de la vraisemblance, mais une version repondérée, qui donne plus de poids aux niveaux de bruit où se forme la structure de l'image. Le choix est empirique : sur CIFAR‑10, Ho et al. obtiennent une [FID](#fid) de 3,17 avec $\mathcal L_{simple}$, contre 13,51 avec les poids de l'ELBO (plus la FID est basse, meilleures sont les images).
+
+La démonstration est complète : maximiser une borne de la vraisemblance revient, à une pondération près, à prédire par moindres carrés le bruit contenu dans $x_t$.
+
+### Entraîner et échantillonner {#algorithmes}
+
+**L'entraînement** minimise $\mathcal L_{simple}$ par descente de gradient. Pour chaque image du batch, on tire $t$ et $\varepsilon$, on calcule $x_t$ par la forme fermée (`q_sample`), et la perte est l'erreur quadratique moyenne entre $\varepsilon$ et $\varepsilon_\theta(x_t,t)$.
+
+{{< schema ddpm-train "Une itération d'entraînement. La chaîne n'est jamais parcourue : chaque image est bruitée en un tirage, à un timestep choisi au hasard." >}}
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 1 : entraînement**
+
+1. **répéter**
+2. [$x_0\sim q(x_0)$]{.dans}
+3. [$t\sim\mathcal U(\{1,\dots,T\})$]{.dans}
+4. [$\varepsilon\sim\mathcal N(0,I)$]{.dans}
+5. [$x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$]{.dans}
+6. [descente de gradient sur $\nabla_\theta\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2$]{.dans}
+7. **jusqu'à** convergence
+:::
+::::
+:::: {}
+{{< code ddpm/diffusion.py 16-21 >}}
+::::
+:::::
+
+**L'échantillonnage** suit le reverse process. On tire $x_T\sim\mathcal N(0,I)$, puis on échantillonne $p_\theta(x_{t-1}\mid x_t)$ pour $t=T,\dots,1$, avec la moyenne de la proposition 1.9 :
+
+::: cle
+$$x_{t-1}=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon_\theta(x_t,t)\Big)+\sigma_t\,z,\qquad z\sim\mathcal N(0,I)$$
+:::
+
+À chaque itération, le réseau prédit $\hat\varepsilon$, `p_mean` calcule la moyenne, et l'on ajoute le bruit $\sigma_tz$. Le résultat est l'entrée de l'itération suivante.
+
+{{< schema ddpm-sample "La boucle d'échantillonnage. Le réseau est évalué une fois par timestep, soit $T=1000$ fois par image." >}}
+
+Le terme $\sigma_tz$ est nécessaire : sans lui, on prendrait la moyenne de $p_\theta(x_{t-1}\mid x_t)$ au lieu de l'échantillonner, et la variance diminuerait à chaque transition. Pour des données gaussiennes de variance 1, par exemple, la moyenne vaut $\sqrt{\alpha_t}\,x_t$ : après mille transitions, il ne resterait que 0,6 % de l'amplitude de $x_T$, et tous les échantillons seraient confondus avec l'image moyenne. À la dernière transition, en revanche, on rend directement la moyenne : un bruit ajouté là resterait dans l'image.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 2 : échantillonnage**
+
+1. $x_T\sim\mathcal N(0,I)$
+2. **pour** $t=T,\dots,1$ **faire**
+3. [$\hat\varepsilon=\varepsilon_\theta(x_t,t)$]{.dans}
+4. [$\mu_\theta=\frac1{\sqrt{\alpha_t}}\Big(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\hat\varepsilon\Big)$]{.dans}
+5. [$z\sim\mathcal N(0,I)$ **si** $t>1$, **sinon** $z=0$]{.dans}
+6. [$x_{t-1}=\mu_\theta+\sigma_t\,z$]{.dans}
+7. **fin pour**
+8. **renvoyer** $x_0$
+:::
+::::
+:::: {}
+{{< code ddpm/diffusion.py 29-40 >}}
+::::
+:::::
+
+Trois points d'implémentation :
+
+- Dans le code, `t` va de 0 à 999 et `alpha_cumprod[0]` est $\bar\alpha_1$. La valeur $\bar\alpha_0=1$, celle de l'image sans bruit, n'est pas dans le tableau.
+- Changer $T$ impose de changer les $\beta_t$. Avec $T=100$ et les mêmes bornes, $\bar\alpha_T=0{,}36$ : $x_T$ contient encore 60 % de l'amplitude de l'image, et partir de $\mathcal N(0,I)$ n'est plus justifié.
+- On échantillonne avec une moyenne exponentielle des poids, l'[EMA](#ema), plutôt qu'avec les derniers poids obtenus.
+
+### Ce que le réseau apprend {#optimum}
+
+Plusieurs couples $(x_0,\varepsilon)$ donnent le même $x_t$ : l'entrée du réseau ne détermine pas le bruit. Le minimum des moindres carrés est alors atteint par l'espérance de $\varepsilon$ sachant $x_t$.
+
+::: {.proposition #esperance-conditionnelle}
+**Proposition 1.11 (espérance conditionnelle).** Soit $t$ fixé. Parmi les fonctions $f$ telles que $\mathbb E\lVert f(x_t)\rVert^2<\infty$, l'erreur $\mathbb E\lVert\varepsilon-f(x_t)\rVert^2$ est minimale pour $f(x_t)=\varepsilon^\star(x_t,t)=\mathbb E[\varepsilon\mid x_t]$, et ce minimum est unique presque partout. De même, la meilleure estimation de l'image est $\mathbb E[x_0\mid x_t]$.
+:::
+
+::: {.preuve #preuve-optimum titre="Démonstration de la proposition 1.11" idee="On ajoute et retire $\mathbb E[\varepsilon\mid x_t]$ : l'erreur se sépare en un terme indépendant de $f$ et un terme que l'on peut annuler."}
+Posons $m=\mathbb E[\varepsilon\mid x_t]$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\lVert\varepsilon-f(x_t)\rVert^2$ | $=\mathbb E\lVert(\varepsilon-m)+(m-f(x_t))\rVert^2$ | on ajoute et retire $m$ |
+| | $=\mathbb E\lVert\varepsilon-m\rVert^2+\mathbb E\lVert m-f(x_t)\rVert^2+2\,\mathbb E\big[(\varepsilon-m)^\top(m-f(x_t))\big]$ | on développe |
+| | $=\mathbb E\lVert\varepsilon-m\rVert^2+\mathbb E\lVert m-f(x_t)\rVert^2$ | à $x_t$ fixé, $\varepsilon-m$ est de moyenne nulle |
+:::
+
+Le premier terme ne dépend pas de $f$. Le second est nul si et seulement si $f=m$ presque partout. Le calcul est le même pour $x_0$.
+:::
+
+Cette proposition a trois conséquences.
+
+- **Le modèle atteint la moyenne cherchée.** À $x_t$ fixé, $\mu_\theta$ est affine en $\varepsilon_\theta$. À l'optimum, elle vaut donc $\mathbb E[\tilde\mu_t\mid x_t]=\mathbb E[x_{t-1}\mid x_t]$ : c'est la moyenne $m_t$ du [théorème 1.3](#theoreme-inverse). Le réseau est entraîné sur le posterior, que l'on sait calculer, et il apprend la transition inverse, que l'on ne savait pas calculer.
+- **La pondération ne déplace pas l'optimum.** Le minimum est atteint à chaque $t$ séparément : multiplier l'erreur par un poids positif $\lambda(t)$ ne le change pas. C'est ce qui justifie $\mathcal L_{simple}$. Le poids ne règle que la répartition de la capacité du réseau entre les niveaux de bruit.
+- **L'image estimée est floue à fort bruit.** Le bruit prédit donne une estimation de l'image, $\hat x_0=\big(x_t-\sqrt{1-\bar\alpha_t}\,\varepsilon_\theta\big)/\sqrt{\bar\alpha_t}$, qui approche $\mathbb E[x_0\mid x_t]$. Quand $t$ est grand, c'est une moyenne de nombreuses images compatibles avec $x_t$. Une seule évaluation depuis $x_T$ donnerait l'image moyenne du jeu de données : il faut plusieurs transitions pour qu'un échantillon se précise.
+
+{{< figure generation "Douze échantillons de mon DDPM, entraîné sur MNIST, sans sélection, avec $x_t$ à gauche et l'estimation $\hat x_0$ à droite. À fort bruit, $\hat x_0$ est une moyenne floue. Elle se précise quand $t$ diminue : à $t=250$, 10 chiffres sur 12 ont déjà leur classe finale. Version réduite : images 16×16, 2 millions de paramètres." >}}
+
+La composition apparaît avant les détails. En effet, la puissance d'une image se concentre dans les basses fréquences, alors que celle du bruit est la même à toutes les fréquences : les détails sont les premiers masqués par le forward process, et les derniers retrouvés par le reverse process.
+
+## Compléments {#complements}
+
+La démonstration ne dépend pas de ce qui suit. Les deux premiers blocs approfondissent deux choix de DDPM, la perte et la variance. Les trois suivants portent sur la mémorisation, l'entraînement et l'évaluation.
+
+::: {.preuve #cibles titre="La cible et la pondération de la perte : $\varepsilon$, $x_0$ ou $v$ ; ELBO, $\mathcal L_{simple}$ ou Min‑SNR (propositions 1.12 et 1.13)" idee="À $x_t$ connu, $\varepsilon$, $x_0$ et $v$ se déduisent l'un de l'autre : changer de cible revient à changer la pondération."}
+**Prédire $\varepsilon$, $x_0$ ou $v$.** Notons $a_t=\sqrt{\bar\alpha_t}$ et $s_t=\sqrt{1-\bar\alpha_t}$, et définissons la vitesse $v=a_t\varepsilon-s_tx_0$.
+
+::: proposition
+**Proposition 1.12.** À $x_t$ connu, chacune des trois prédictions $\hat\varepsilon$, $\hat x_0$ et $\hat v$ détermine les deux autres, et
+
+$$\lVert\varepsilon-\hat\varepsilon\rVert^2=\mathrm{SNR}\cdot\lVert x_0-\hat x_0\rVert^2,\qquad\lVert v-\hat v\rVert^2=(1+\mathrm{SNR})\cdot\lVert x_0-\hat x_0\rVert^2$$
+:::
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_0-\hat x_0$ | $=-\dfrac{s_t}{a_t}(\varepsilon-\hat\varepsilon)$ | $x_t=a_tx_0+s_t\varepsilon$ est fixé |
+| $a_tx_t-s_tv$ | $=(a_t^2+s_t^2)\,x_0=x_0$ | les termes en $\varepsilon$ s'annulent |
+| $x_0-\hat x_0$ | $=-s_t(v-\hat v)$ | on retranche la même égalité pour $\hat v$ |
+:::
+
+On élève au carré, avec $a_t^2/s_t^2=\mathrm{SNR}$ et $1/s_t^2=1+\mathrm{SNR}$.
+
+Changer de cible revient à changer la pondération de l'erreur sur $x_0$. Il existe un cas où le choix est imposé : si $\mathrm{SNR}(T)=0$, prédire $\varepsilon$ à $t=T$ ne donne aucune information sur l'image, alors que $v=-x_0$ reste informatif. Les schedules qui vont jusqu'au bruit pur utilisent donc $v$, et les [flows](flots.html#flot) une cible voisine.
+
+**Limite.** L'équivalence ne vaut que pour un réseau de capacité illimitée. Or on suppose souvent que les images naturelles sont proches d'une variété de petite dimension, alors que le bruit occupe tout l'espace. [Li et He (2025)](https://arxiv.org/abs/2511.13720) s'appuient sur cette hypothèse pour prédire $x_0$ directement en pixels, avec de très grands patchs.
+
+**Comparer les pondérations.** Grâce à la proposition 1.12, toute perte s'écrit comme l'erreur sur l'image, $\lVert x_0-\hat x_0\rVert^2$, multipliée par une fonction du SNR.
+
+::: proposition
+**Proposition 1.13 (ELBO et SNR).** Pour $\sigma_t^2=\tilde\beta_t$ et $t\ge2$,
+
+$$L_{t-1}=\tfrac12\big(\mathrm{SNR}(t-1)-\mathrm{SNR}(t)\big)\ \mathbb E\,\lVert x_0-\hat x_0(x_t,t)\rVert^2$$
+:::
+
+Par la proposition 1.7, $\tilde\mu_t-\mu_\theta=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}(x_0-\hat x_0)$. Le lemme 1.8 donne le facteur
+
+$$\frac{1}{2\tilde\beta_t}\cdot\frac{\bar\alpha_{t-1}\beta_t^2}{(1-\bar\alpha_t)^2}=\frac{\bar\alpha_{t-1}\,\beta_t}{2(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}$$
+
+D'autre part,
+
+$$\mathrm{SNR}(t-1)-\mathrm{SNR}(t)=\frac{\bar\alpha_{t-1}-\bar\alpha_t}{(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}=\frac{\bar\alpha_{t-1}\,\beta_t}{(1-\bar\alpha_{t-1})(1-\bar\alpha_t)}$$
+
+Quand $T\to\infty$, la somme des $L_{t-1}$ devient une intégrale par rapport au SNR : la borne ne dépend plus du schedule que par les valeurs du SNR à ses deux extrémités ([Kingma et al., 2021](https://arxiv.org/abs/2107.00630)).
+
+::: tableau
+| Perte | Poids de l'erreur sur $x_0$ | Poids de l'erreur sur $\varepsilon$ |
+|:--|:--|:--|
+| ELBO, $\sigma_t^2=\tilde\beta_t$ | $\frac12\big(\mathrm{SNR}(t-1)-\mathrm{SNR}(t)\big)$ | le même, divisé par $\mathrm{SNR}(t)$ |
+| $\mathcal L_{simple}$ | $\mathrm{SNR}(t)$ | 1 |
+| Min‑SNR | $\min(\mathrm{SNR}(t),\gamma)$, avec $\gamma=5$ | $\min(\mathrm{SNR}(t),\gamma)\,/\,\mathrm{SNR}(t)$ |
+:::
+
+**Min‑SNR.** [Hang et al. (2023)](https://arxiv.org/abs/2303.09556) observent que les gradients de niveaux de bruit éloignés peuvent se contredire. Ils plafonnent le poids à $\gamma$, ce qui réduit l'influence des timesteps presque sans bruit. Avec le schedule linéaire, seuls les 130 premiers sont concernés. Sur ImageNet 256×256, ils atteignent une FID de 10 en 3,4 fois moins d'itérations qu'avec les pondérations précédentes.
+:::
+
+::: {.preuve #preuve-variance titre="La variance de la transition inverse est comprise entre $\tilde\beta_t$ et $\beta_t$ (proposition 1.14)" idee="La formule de la variance totale sépare le bruit de la transition et ce que l'on ignore de $x_0$."}
+::: proposition
+**Proposition 1.14.** En notant $w_t=\frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}$ le poids de $x_0$ dans $\tilde\mu_t$,
+
+$$\mathrm{Var}(x_{t-1}\mid x_t)=\tilde\beta_t\,I+w_t^2\,\mathrm{Var}(x_0\mid x_t)$$
+
+Elle vaut $\tilde\beta_t\,I$ si $x_0$ est constante, et $\beta_t\,I$ si $x_0\sim\mathcal N(0,I)$. Dès que chaque coordonnée de $x_0$ a une variance d'au plus 1, ce qui est toujours vrai pour des pixels dans $[-1,1]$, elle est comprise entre les deux, coordonnée par coordonnée et en moyenne sur $x_t$.
+:::
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathrm{Var}(x_{t-1}\mid x_t)$ | $=\mathbb E\big[\mathrm{Var}(x_{t-1}\mid x_t,x_0)\big]+\mathrm{Var}\big(\tilde\mu_t(x_t,x_0)\big)$ | variance totale, à $x_t$ fixé |
+| | $=\tilde\beta_t\,I+w_t^2\,\mathrm{Var}(x_0\mid x_t)$ | proposition 1.7, et $x_t$ est fixé |
+:::
+
+**Donnée constante.** $\mathrm{Var}(x_0\mid x_t)=0$, et il reste $\tilde\beta_t$.
+
+**Données gaussiennes.** Chaque coordonnée de $x_0$ et de $x_t$ est de variance 1, et leur covariance vaut $\sqrt{\bar\alpha_t}$, donc $\mathrm{Var}(x_0\mid x_t)=(1-\bar\alpha_t)I$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\tilde\beta_t+w_t^2(1-\bar\alpha_t)$ | $=\dfrac{\beta_t}{1-\bar\alpha_t}\big[(1-\bar\alpha_{t-1})+\bar\alpha_{t-1}\beta_t\big]$ | $\beta_t/(1-\bar\alpha_t)$ en facteur |
+| | $=\dfrac{\beta_t}{1-\bar\alpha_t}\big[1-\bar\alpha_{t-1}\alpha_t\big]$ | $\bar\alpha_{t-1}(1-\beta_t)=\bar\alpha_{t-1}\alpha_t$ |
+| | $=\beta_t$ | $\bar\alpha_{t-1}\alpha_t=\bar\alpha_t$ |
+:::
+
+**Cas général.** Soit une coordonnée de $x_0$, de variance $\sigma_0^2\le1$. La meilleure estimation *linéaire* à partir de $x_t$ commet l'erreur quadratique
+
+$$\frac{\sigma_0^2\,(1-\bar\alpha_t)}{\bar\alpha_t\sigma_0^2+(1-\bar\alpha_t)}\ \le\ 1-\bar\alpha_t$$
+
+car $\sigma_0^2\le\bar\alpha_t\sigma_0^2+1-\bar\alpha_t$ équivaut à $\sigma_0^2\le1$. L'espérance conditionnelle fait au moins aussi bien. La variance de $x_0\mid x_t$ est donc au plus $1-\bar\alpha_t$ en moyenne, et le calcul précédent donne la borne $\beta_t$.
+
+**En pratique.** Le rapport $\tilde\beta_t/\beta_t$ vaut 0,45 à $t=2$, 0,85 à $t=10$ et 0,98 à $t=100$ : l'écart se concentre près de l'image. Il n'est pas sans effet. À mille timesteps sur CIFAR‑10, l'article de DDIM mesure une FID de 4,7 avec $\tilde\beta_t$ et de 3,2 avec $\beta_t$. [Nichol et Dhariwal (2021)](https://arxiv.org/abs/2102.09672) apprennent une interpolation entre les deux, en échelle logarithmique, et obtiennent alors de bonnes images en une centaine de transitions.
+:::
+
+::: {.aparte #memorisation titre="Pourquoi le modèle ne recopie pas les images d'entraînement"}
+Sur un jeu de données fini, $\mathbb E[x_0\mid x_t]$ est une moyenne des images d'entraînement, et la suivre exactement ne ferait que reproduire l'une d'elles. Un réseau ne génère des images nouvelles que parce qu'il s'écarte de cet optimum, en particulier par les contraintes de son architecture ([Kamb et Ganguli, 2024](https://arxiv.org/abs/2412.20292)).
+:::
+
+::: {.aparte #ema titre="Échantillonner avec une moyenne des poids : l'EMA"}
+Chaque gradient est calculé sur un batch, avec des timesteps et des bruits tirés au hasard : il est bruité, et les poids oscillent autour d'une bonne valeur au lieu de s'y arrêter. La qualité des images, et même leur teinte moyenne, varie donc d'un checkpoint à l'autre ([Song et Ermon, 2020](https://arxiv.org/abs/2006.09011)). On maintient pour cela une moyenne exponentielle des poids (*exponential moving average*). On entraîne $\theta$, et on échantillonne avec $\bar\theta$ :
+
+::: cle
+$$\bar\theta\leftarrow m\,\bar\theta+(1-m)\,\theta,\qquad m=0{,}9999$$
+:::
+
+La moyenne porte sur environ $1/(1-m)=10\,000$ itérations, ce qui atténue les oscillations. DDPM, DiT et Stable Diffusion échantillonnent ainsi. Le prix est une copie des poids en mémoire et un retard sur l'entraînement. Au début, $\bar\theta$ resterait proche des poids initiaux : on prend donc $m=\min\big(0{,}9999,\ \tfrac{1+k}{10+k}\big)$ à l'itération $k$. La mise à jour suit chaque `optimizer.step()` :
+
+{{< code stable_diffusion/utils/ema.py 16-21 >}}
+:::
+
+::: {.aparte #fid titre="Évaluer un modèle : FID, CLIP score et préférences humaines"}
+**FID** (*Fréchet inception distance*). On calcule les features d'un réseau Inception‑v3 pour les images réelles et pour les images générées. On résume chaque ensemble par sa moyenne $\mu$ et sa covariance $\Sigma$, puis on calcule
+
+$$\mathrm{FID}=\lVert\mu_1-\mu_2\rVert^2+\mathrm{Tr}\big(\Sigma_1+\Sigma_2-2(\Sigma_1\Sigma_2)^{1/2}\big)$$
+
+C'est le carré de la distance de Wasserstein $W_2$ entre deux gaussiennes de mêmes moments : plus elle est basse, plus les deux distributions sont proches. Elle a trois limites. Elle ne compare que les deux premiers moments. Son estimateur est biaisé vers le haut quand il y a peu d'images, d'où l'usage d'en générer 50 000. Elle dépend enfin de features apprises pour classer ImageNet. Deux FID ne se comparent qu'à protocole identique.
+
+**CLIP score.** C'est le cosinus entre l'embedding CLIP de l'image et celui du prompt ([Hessel et al., 2021](https://arxiv.org/abs/2104.08718)). Il mesure la présence des objets demandés, mais mal [leurs relations](controle.html#ce-que-clip-apporte), et ne dit rien de la qualité visuelle.
+
+**Préférences humaines.** Des évaluateurs choisissent la meilleure de deux images générées pour un même prompt. [HPS v2](https://arxiv.org/abs/2306.09341) affine CLIP sur 798 090 de ces choix, et retrouve la préférence humaine dans 83,3 % des cas, contre 65,1 % pour le CLIP d'origine.
+:::
+
+::: {.aparte #notations titre="Notations de la page"}
+::: tableau
+| Symbole | Sens |
+|:--|:--|
+| $x_0\in\mathbb R^d$ | une image, de loi $q(x_0)$ inconnue |
+| $x_t$, $q_t$ | l'état au timestep $t$, et sa densité |
+| $\varepsilon$ | un bruit de loi $\mathcal N(0,I)$, indépendant de $x_0$ et de même forme |
+| $\beta_t$, $\alpha_t=1-\beta_t$ | variance ajoutée par la transition $t$, et part de variance conservée |
+| $\bar\alpha_t=\prod_{i=1}^{t}\alpha_i$ | part de variance provenant de $x_0$, avec $\bar\alpha_0=1$ |
+| $q(\cdot)$ | les lois du forward process, fixées |
+| $p_\theta$, $\mu_\theta$, $\varepsilon_\theta$ | le modèle, sa moyenne et le réseau, appris |
+| $\tilde\mu_t$, $\tilde\beta_t$ | moyenne et variance du posterior $q(x_{t-1}\mid x_t,x_0)$ |
+:::
+:::
+
+::: retenir
+- **Forward process** : $x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\;\varepsilon$, un seul tirage pour tout timestep, parce que les variances de bruits gaussiens indépendants s'ajoutent.
+- **Transition inverse** : pour $\beta_t$ petit, elle est gaussienne à $O(\beta_t)$ près. On fixe sa variance et on apprend sa moyenne.
+- **ELBO** : une divergence par timestep, entre $p_\theta(x_{t-1}\mid x_t)$ et le posterior $q(x_{t-1}\mid x_t,x_0)=\mathcal N(\tilde\mu_t,\tilde\beta_tI)$, que l'on sait calculer.
+- **Perte** : à variances fixées, la divergence est un écart entre moyennes, donc une erreur sur $\varepsilon$. Sans pondération, $\mathcal L_{simple}=\mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t)\rVert^2$.
+- **Optimum** : $\varepsilon^\star(x_t,t)=\mathbb E[\varepsilon\mid x_t]$, quelle que soit la pondération. La moyenne $\mu_\theta$ est alors celle de la transition inverse, $\mathbb E[x_{t-1}\mid x_t]$.
+:::
+
+::: suivant
+DDPM a un défaut : il évalue le réseau 1000 fois pour générer une seule image. [La page suivante](echantillonner.html) montre comment descendre à quelques dizaines d'évaluations, sans réentraîner le réseau.
+:::
+
+## Sources
+
+- [Ho, Jain et Abbeel, 2020](https://arxiv.org/abs/2006.11239) : DDPM. Les FID citées viennent des tableaux 1 et 2, le choix des $\beta_t$ de la section 4.
+- [Sohl‑Dickstein et al., 2015](https://arxiv.org/abs/1503.03585), l'article d'origine, et [Nichol et Dhariwal, 2021](https://arxiv.org/abs/2102.09672), pour le schedule en cosinus et la variance apprise.
+- [What are diffusion models?](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/), de Lilian Weng, la même dérivation en plus dense.
