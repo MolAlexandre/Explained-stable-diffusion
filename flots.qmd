@@ -1,0 +1,537 @@
+---
+title: "Rectified flow et transformers"
+description: "Le rectified flow remplace la chaîne de Markov par une équation différentielle, dont le champ de vitesse s'apprend par régression. SD3 et FLUX l'associent à MM‑DiT, un transformer où texte et image partagent une même attention. Les modèles vidéo étendent l'attention à l'axe temporel."
+page: flots
+racine: ""
+repo: [rectified_flow/flow.py, mmdit/mmdit_block.py, mmdit/rope.py, video/latte.py, video/temporal_layers.py]
+papier: [{ nom: "Flow matching, 2022", url: "https://arxiv.org/abs/2210.02747" }, { nom: "Rectified flow, 2022", url: "https://arxiv.org/abs/2209.03003" }, { nom: "SD3, 2024", url: "https://arxiv.org/abs/2403.03206" }, { nom: "Latte, 2024", url: "https://arxiv.org/abs/2401.03048" }]
+---
+
+## Rectified flow {#flot n="15" grand="1"}
+
+{{< figure vitesse "Un exemple en une dimension : $t$ en abscisse, $x$ en ordonnée, et en bleu la densité de $x_t$. 1. Les segments relient des données et des bruits tirés au hasard, et se croisent. 2. En un point, la flèche, orientée vers le bruit, est la moyenne exacte des vitesses des segments qui y passent. 3. La génération parcourt ce champ de $t=1$ à $t=0$ : les trajectoires s'incurvent, sans se croiser." >}}
+
+::: pourquoi
+- **Le problème.** La diffusion définit d'abord une chaîne qui bruite les données, puis apprend à l'inverser. Des timesteps réguliers y répartissent mal le débruitage : avec le schedule de DDPM, l'amplitude de l'image n'atteint que 28 % après la moitié d'entre eux.
+- **L'idée.** Relier chaque donnée à un bruit par un segment, parcouru à vitesse constante, et apprendre par régression la vitesse moyenne de ces segments en chaque point. La génération suit cette vitesse du bruit aux données, en résolvant une ODE.
+- **Ce qu'on y gagne.** La perte se justifie directement, sans ELBO ni chaîne à inverser. Des pas uniformes sont déjà bien répartis : en 4 pas, l'erreur est deux fois plus faible qu'avec DDIM et le schedule de DDPM, sur l'exemple calculé plus bas.
+:::
+
+Le **flow matching** construit directement une ODE qui transforme un bruit $\varepsilon\sim\mathcal N(0,I)$ en une donnée $x_0\sim q(x_0)$, comme la [probability flow ODE](echantillonner.html#equations-inverses). Il fixe un chemin de distributions entre les données et le bruit, puis apprend le champ de vitesse qui le parcourt. Le **rectified flow** est le cas d'une interpolation linéaire.
+
+### Le chemin : une interpolation linéaire
+
+::: definition
+**Définition 7.1 (interpolation linéaire).** Soit $x_0\sim q(x_0)$ une donnée et $\varepsilon\sim\mathcal N(0,I)$ un bruit indépendant de $x_0$. Pour $t\in[0,1]$, on pose
+
+$$x_t=(1-t)\,x_0+t\,\varepsilon,\qquad\dot x_t=\varepsilon-x_0$$
+
+où le point désigne la dérivée par rapport à $t$. On note $q_t$ la distribution de $x_t$, et sa densité pour $t>0$ : $q_0$ est la distribution des données, et $q_1=\mathcal N(0,I)$.
+:::
+
+Comme dans SD3, $t=0$ désigne la donnée et $t=1$ le bruit, à l'inverse des articles de Lipman et al. et de Liu et al. (2022).
+
+Pour un couple $(x_0,\varepsilon)$ fixé, $x_t$ parcourt un segment à la vitesse constante $\varepsilon-x_0$. Cette vitesse ne permet pas de générer, car elle dépend de $x_0$, que l'on cherche. On la remplace par une fonction de $x$ et de $t$ seuls, la **vitesse marginale**, moyenne des vitesses des segments qui passent par $x$ à l'instant $t$ :
+
+::: cle
+$$u_t(x)=\mathbb E\big[\,\varepsilon-x_0\mid x_t=x\,\big]$$
+:::
+
+### La vitesse marginale transporte le bruit vers les données
+
+Des points qui suivent cette vitesse ont la distribution $q_t$ à chaque instant. En effet, une densité n'évolue que par son flux de masse, égal en chaque point à la densité multipliée par la vitesse moyenne : donner cette vitesse à tous les points qui passent en $x$ ne change donc pas son évolution. L'**équation de continuité** exprime cette conservation de la masse : la densité $\rho_t$ de points de vitesse $v_t(x)$ vérifie $\partial_t\rho_t+\nabla\cdot(\rho_tv_t)=0$.
+
+::: {.proposition #prop-vitesse}
+**Proposition 7.2 (transport).** Soit $x_t$ l'interpolation de la définition 7.1, avec des données bornées, et $u_t$ sa vitesse marginale.
+
+(i) Pour tout $t\in\,]0,1[$, $\partial_tq_t+\nabla\cdot(q_tu_t)=0$.
+
+(ii) Soit $x(1)\sim\mathcal N(0,I)$, et $x(t)$ la solution de l'ODE $\dot x=u_t(x)$, résolue de $t=1$ vers $t=0$. Alors, pour tout $t\in\,]0,1]$, $x(t)$ suit la loi $q_t$.
+:::
+
+::: {.preuve .ouverte titre="Démonstration de la proposition 7.2" idee="On dérive l'espérance d'une fonction test le long des segments : seule la moyenne des vitesses sachant $x_t$ intervient."}
+**1. Le point (i).** Soit $\varphi$ une fonction de classe $\mathcal C^\infty$ à support compact.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\displaystyle\int\varphi\,\partial_tq_t\,dx$ | $=\dfrac{d}{dt}\,\mathbb E[\varphi(x_t)]$ | $\mathbb E[\varphi(x_t)]=\int\varphi\,q_t\,dx$ |
+| | $=\mathbb E\big[\nabla\varphi(x_t)^\top\dot x_t\big]$ | on dérive sous l'espérance |
+| | $=\mathbb E\big[\nabla\varphi(x_t)^\top\,\mathbb E[\dot x_t\mid x_t]\big]$ | espérance conditionnelle sachant $x_t$ |
+| | $=\displaystyle\int\nabla\varphi^\top u_t\,q_t\,dx$ | définition de $u_t$ |
+| | $=-\displaystyle\int\varphi\;\nabla\cdot(q_tu_t)\,dx$ | intégration par parties |
+:::
+
+L'égalité vaut pour toute fonction $\varphi$, donc $\partial_tq_t=-\nabla\cdot(q_tu_t)$.
+
+**2. Le point (ii).** À $x_t=x$ fixé, $\varepsilon=(x-(1-t)x_0)/t$, donc $\varepsilon-x_0=(x-x_0)/t$ et
+
+$$u_t(x)=\frac{x-\mathbb E[x_0\mid x_t=x]}{t}$$
+
+La dérivée de $\mathbb E[x_0\mid x_t=x]$ par rapport à $x$ est $\frac{1-t}{t^2}\,\mathrm{Cov}(x_0\mid x_t=x)$, bornée si les données le sont. Le champ $u_t$ est donc lipschitzien en $x$, uniformément pour $t\in[\delta,1]$, quel que soit $\delta>0$. Sur cet intervalle, l'ODE a une solution unique, et l'équation de continuité aussi. La loi de $x(t)$ et $q_t$ vérifient toutes deux cette équation, et coïncident en $t=1$ : elles sont égales.
+:::
+
+On génère donc une donnée en tirant $x(1)\sim\mathcal N(0,I)$, puis en résolvant l'ODE vers $t=0$, où $q_t$ tend vers la distribution des données. Les couples, eux, ne sont pas conservés : la donnée obtenue n'est pas celle qu'un segment reliait à ce bruit.
+
+### L'entraînement : régresser la vitesse de chaque couple
+
+Le champ $u_t$ n'est pas calculable, car son espérance porte sur toute la distribution $q(x_0)$. Le **conditional flow matching** prend donc pour cible la vitesse d'un seul couple, qui est connue :
+
+::: cle
+$$\mathcal L=\mathbb E_{t,x_0,\varepsilon}\,\big\lVert v_\theta(x_t,t)-(\varepsilon-x_0)\big\rVert^2$$
+:::
+
+::: proposition
+**Proposition 7.3 (conditional flow matching).** Soit $t$ tiré indépendamment de $(x_0,\varepsilon)$, et $v_\theta$ un champ tel que $\mathbb E\lVert v_\theta(x_t,t)\rVert^2<\infty$. Alors il existe une constante $C$, indépendante de $\theta$, telle que
+
+$$\mathbb E\,\lVert v_\theta(x_t,t)-\dot x_t\rVert^2=\mathbb E\,\lVert v_\theta(x_t,t)-u_t(x_t)\rVert^2+C$$
+:::
+
+::: {.preuve titre="Démonstration de la proposition 7.3" idee="On ajoute et retire $u_t(x_t)$. C'est le calcul qui montre que l'optimum de DDPM est une espérance conditionnelle."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\lVert v_\theta-\dot x_t\rVert^2$ | $=\mathbb E\lVert(v_\theta-u_t)+(u_t-\dot x_t)\rVert^2$ | on ajoute et retire $u_t(x_t)$ |
+| | $=\mathbb E\lVert v_\theta-u_t\rVert^2+\mathbb E\lVert u_t-\dot x_t\rVert^2+2\,\mathbb E\big[(v_\theta-u_t)^\top(u_t-\dot x_t)\big]$ | on développe |
+| | $=\mathbb E\lVert v_\theta-u_t\rVert^2+\mathbb E\lVert u_t-\dot x_t\rVert^2$ | à $t$ et $x_t$ fixés, $u_t-\dot x_t$ est de moyenne nulle |
+:::
+
+Le second terme ne dépend pas de $\theta$ : c'est $C$. Le calcul est celui de la [proposition 1.11](debruiter.html#preuve-optimum).
+:::
+
+Les deux pertes ont donc le même gradient, et sont minimales pour la même fonction, $v_\theta=u_t$. Une itération demande une seule évaluation du réseau par image. Entraînée par maximum de vraisemblance, comme les *continuous normalizing flows*, la même ODE devrait être résolue à [chaque itération](#cnf).
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 12 : entraînement d'un rectified flow**
+
+1. **répéter**
+2. [$x_0\sim q(x_0)$, $\ \varepsilon\sim\mathcal N(0,I)$]{.dans}
+3. [$t$ tiré dans $]0,1[$, selon une [loi à choisir](#timesteps)]{.dans}
+4. [$x_t=(1-t)\,x_0+t\,\varepsilon$]{.dans}
+5. [descente de gradient sur $\nabla_\theta\,\lVert v_\theta(x_t,t)-(\varepsilon-x_0)\rVert^2$]{.dans}
+6. **jusqu'à** convergence
+:::
+::::
+:::: {}
+{{< code rectified_flow/flow.py 35-42 >}}
+::::
+:::::
+
+::: {.aparte #cnf titre="Avant le flow matching : entraîner la même ODE par maximum de vraisemblance"}
+Les *continuous normalizing flows* ([Chen et al., 2018](https://arxiv.org/abs/1806.07366)) apprennent eux aussi un champ $v_\theta$ dont l'ODE transforme un bruit en donnée. Ils n'ont pas de cible pour la vitesse, et maximisent donc la densité que le modèle attribue aux données.
+
+::: proposition
+**Proposition (densité le long d'une trajectoire).** Soit $\rho_t>0$ une densité dérivable qui vérifie l'équation de continuité pour la vitesse $v_t$, et $x(t)$ une solution de $\dot x=v_t(x)$. Alors
+
+$$\frac{d}{dt}\log\rho_t\big(x(t)\big)=-\nabla\cdot v_t\big(x(t)\big)$$
+:::
+
+En effet, en omettant l'argument $x(t)$ :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\dfrac{d}{dt}\log\rho_t$ | $=\dfrac{\partial_t\rho_t+v_t\cdot\nabla\rho_t}{\rho_t}$ | dérivée composée, et $\dot x=v_t$ |
+| | $=\dfrac{-\nabla\cdot(\rho_tv_t)+v_t\cdot\nabla\rho_t}{\rho_t}$ | équation de continuité |
+| | $=-\nabla\cdot v_t$ | $\nabla\cdot(\rho_tv_t)=v_t\cdot\nabla\rho_t+\rho_t\,\nabla\cdot v_t$ |
+:::
+
+On part donc d'une donnée $x(0)=x_0$, on résout l'ODE jusqu'à $t=1$, et l'on intègre :
+
+$$\log\rho_0(x_0)=\log\mathcal N\big(x(1);0,I\big)+\int_0^1\nabla\cdot v_\theta\big(x(t),t\big)\,dt$$
+
+Une seule itération d'entraînement demande ainsi des dizaines d'évaluations du réseau, et la divergence de $v_\theta$ à chaque pas. Le flow matching connaît au contraire une cible, $\varepsilon-x_0$ : il ne résout l'ODE qu'à la génération. La formule reste utile après l'entraînement, car elle donne la log‑vraisemblance d'une image, pour un rectified flow comme pour la [probability flow ODE](echantillonner.html#equations-inverses).
+:::
+
+### La génération : intégrer l'ODE
+
+Le schéma d'Euler résout cette ODE en $N$ pas, de $t=1$ à $t=0$. Un pas de $t$ à $t'<t$ s'écrit
+
+::: cle
+$$x_{t'}=x_t+(t'-t)\,v_\theta(x_t,t)$$
+:::
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 13 : échantillonnage par le schéma d'Euler**
+
+1. $x\sim\mathcal N(0,I)$
+2. choisir $1=t_0>t_1>\dots>t_N=0$
+3. **pour** $k=0,\dots,N-1$ **faire**
+4. [$x\leftarrow x+(t_{k+1}-t_k)\,v_\theta(x,t_k)$]{.dans}
+5. **fin pour**
+6. **renvoyer** $x$
+:::
+::::
+:::: {}
+{{< code rectified_flow/flow.py 59-64 >}}
+::::
+:::::
+
+Le coût est de $N$ évaluations du réseau, le double avec le [CFG](controle.html#guidage), qui s'applique à $v$ comme à $\varepsilon$.
+
+### Des segments droits, des trajectoires courbes
+
+Les trajectoires de l'ODE sont courbes, bien que les segments soient droits. En effet, $u_t(x)=\big(x-\mathbb E[x_0\mid x_t=x]\big)/t$ d'après la preuve de la proposition 7.2 : la génération, qui remonte le temps, se dirige à chaque instant vers l'image estimée $\mathbb E[x_0\mid x_t=x]$. À $t=1$, $x_t=\varepsilon$ est indépendant de $x_0$, et cette estimation est la moyenne des données, quel que soit le bruit. Elle se précise ensuite, et la trajectoire s'incurve. Deux trajectoires ne se croisent pas, car le champ n'a qu'une valeur en un point et à un instant donnés : à chaque bruit correspond une seule donnée, et réciproquement.
+
+Un pas d'Euler suppose l'image estimée constante : son erreur croît avec la courbure de la trajectoire et la longueur du pas, et un seul pas mène à la moyenne des données.
+
+Le **reflow** ([Liu et al., 2022](https://arxiv.org/abs/2209.03003)) redresse les trajectoires : on génère des couples (bruit, image) avec un premier modèle, et l'on en entraîne un second sur ces couples. L'équation de continuité de la proposition 7.2 ne demande pas que $x_0$ et $\varepsilon$ soient indépendants : le second modèle transporte donc encore $\mathcal N(0,I)$ vers les images du premier. Dans ces couples, chaque bruit est associé à une seule image : les segments se croisent moins, l'image estimée varie moins en chemin, et quelques pas suffisent. Les défauts des images générées passent cependant au second modèle.
+
+{{< figure euler-pas "Le schéma d'Euler sur le même exemple, avec la vitesse marginale exacte : les traits pleins sont les pas, les tirets verts les trajectoires de l'ODE. Le dernier dessin montre un seul pas après un reflow : chaque bruit est relié à la donnée que l'ODE lui associe, et les segments, qui ne se croisent plus, sont les trajectoires elles-mêmes. C'est exact en dimension 1 ; en dimension supérieure, les trajectoires sont seulement moins courbes." >}}
+
+### Ce qui change par rapport à la diffusion {#diffusion-et-flow}
+
+Le rectified flow et la diffusion suivent les mêmes trajectoires, à une échelle et à un changement de temps près. En effet, la diffusion est elle aussi une interpolation, $x_t=a_tx_0+s_t\varepsilon$, avec $a_t=\sqrt{\bar\alpha_t}$ et $s_t=\sqrt{1-\bar\alpha_t}$ pour DDPM, contre $a_t=1-t$ et $s_t=t$ ici.
+
+::: {.proposition #prop-equivalence}
+**Proposition 7.4 (équivalence).** Soit $x_t=a_tx_0+s_t\varepsilon$, où $a_t>0$ et $s_t>0$ sont dérivables et où $\varepsilon\sim\mathcal N(0,I)$ est indépendant de $x_0$. On note $u_t(x)=\mathbb E[\dot x_t\mid x_t=x]$ et $\varepsilon^\star(x,t)=\mathbb E[\varepsilon\mid x_t=x]$.
+
+(i) La vitesse marginale se déduit du bruit prédit :
+
+$$u_t(x)=\frac{\dot a_t}{a_t}\,x+\Big(\dot s_t-\frac{\dot a_t}{a_t}\,s_t\Big)\,\varepsilon^\star(x,t)$$
+
+(ii) On pose $\bar x=x/a_t$ et $\nu=s_t/a_t$, supposé de dérivée non nulle. L'ODE $\dot x=u_t(x)$ devient $\dfrac{d\bar x}{d\nu}=\varepsilon^\star(x,t)$.
+
+(iii) Pour $a_t=1-t$ et $s_t=t$, un pas d'Euler sur $v_\theta$ est exactement une transition de DDIM, sans bruit ajouté, entre les mêmes valeurs de $\nu$.
+:::
+
+::: {.preuve titre="Démonstration de la proposition 7.4" idee="On élimine $x_0$ grâce à $x_t$, puis on divise par $a_t$ : le terme en $x$ disparaît."}
+**1. Le point (i).**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $u_t(x)$ | $=\mathbb E\big[\dot a_t\,x_0+\dot s_t\,\varepsilon\mid x_t=x\big]$ | on dérive $x_t$ |
+| | $=\mathbb E\Big[\dot a_t\,\dfrac{x-s_t\varepsilon}{a_t}+\dot s_t\,\varepsilon\;\Big\vert\;x_t=x\Big]$ | $x_0=(x_t-s_t\varepsilon)/a_t$ |
+| | $=\dfrac{\dot a_t}{a_t}\,x+\Big(\dot s_t-\dfrac{\dot a_t}{a_t}\,s_t\Big)\,\varepsilon^\star(x,t)$ | définition de $\varepsilon^\star$ |
+:::
+
+**2. Le point (ii).**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\dot{\bar x}$ | $=\dfrac{\dot x}{a_t}-\dfrac{\dot a_t}{a_t^2}\,x$ | dérivée d'un quotient |
+| | $=\Big(\dfrac{\dot s_t}{a_t}-\dfrac{\dot a_t\,s_t}{a_t^2}\Big)\,\varepsilon^\star(x,t)$ | point (i), les termes en $x$ s'annulent |
+| | $=\dot\nu\;\varepsilon^\star(x,t)$ | dérivée de $\nu=s_t/a_t$ |
+:::
+
+On divise par $\dot\nu$. Les coefficients $a_t$ et $s_t$ n'apparaissent plus que par leur rapport. C'est l'équation dont [DDIM est le schéma d'Euler](echantillonner.html#prop-euler).
+
+**3. Le point (iii).** La vitesse prédite $v_\theta$ donne une image et un bruit, $\hat x_0=x_t-t\,v_\theta$ et $\hat\varepsilon=x_t+(1-t)\,v_\theta$. Alors $x_t=(1-t)\,\hat x_0+t\,\hat\varepsilon$ et $v_\theta=\hat\varepsilon-\hat x_0$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $x_t+(t'-t)\,v_\theta$ | $=(1-t)\,\hat x_0+t\,\hat\varepsilon+(t'-t)(\hat\varepsilon-\hat x_0)$ | on remplace $x_t$ et $v_\theta$ |
+| | $=(1-t')\,\hat x_0+t'\,\hat\varepsilon$ | on regroupe |
+:::
+
+C'est la transition de DDIM vers le niveau $a_{t'}=1-t'$, $s_{t'}=t'$.
+
+**Deux cibles nommées $v$.** Celle de [SD 2](debruiter.html#cibles) est $a_t\varepsilon-s_tx_0$, avec $a_t^2+s_t^2=1$ ; celle du rectified flow est $\varepsilon-x_0$. À $x_t$ connu, l'une se déduit de l'autre.
+:::
+
+Dans les variables $\bar x$ et $\nu$, la diffusion s'écrit $\bar x=x_0+\nu\,\varepsilon$ : ses segments sont droits, eux aussi. À $x_t$ connu, la vitesse, le bruit et l'image se déduisent les uns des autres : le rectified flow n'est donc pas un modèle plus expressif. Il change trois réglages :
+
+- **La répartition des pas.** Des pas uniformes en $t$ répartissent mieux le débruitage que des timesteps réguliers du schedule linéaire, et à peu près comme ceux du schedule cosinus.
+- **La cible.** Elle fixe la façon dont l'erreur du réseau se reporte sur l'image. Avec $\varepsilon$, $\hat x_0=(x_t-t\,\hat\varepsilon)/(1-t)$ : l'erreur est multipliée par $t/(1-t)$, très grand près du bruit pur. Prédire $x_0$ a le défaut inverse, sur le bruit, près de l'image. Avec $v$, $\hat x_0=x_t-t\,v_\theta$ et $\hat\varepsilon=x_t+(1-t)\,v_\theta$ : l'erreur n'est amplifiée à aucun des deux bouts.
+- **La pondération.** À $x_t$ fixé, $v_\theta-\dot x_t=(x_0-\hat x_0)/t$. La perte pondère donc l'erreur sur l'image par $1/t^2$, contre $(1-t)^2/t^2$ pour $\mathcal L_{simple}$ au même niveau de bruit : les forts niveaux de bruit comptent davantage.
+
+Le tableau mesure l'effet du premier réglage, sur des données en spirale et avec la prédiction optimale exacte. L'erreur est la distance moyenne au point d'arrivée de l'ODE résolue très finement.
+
+::: tableau
+| Nombre de pas | DDIM, schedule linéaire | DDIM, schedule cosinus | Rectified flow |
+|--:|--:|--:|--:|
+| 2 | 0,81 | 0,52 | 0,52 |
+| 4 | 0,46 | 0,23 | 0,22 |
+| 8 | 0,21 | 0,10 | 0,098 |
+| 20 | 0,073 | 0,043 | 0,039 |
+:::
+
+### La loi de $t$ à l'entraînement : logit-normale, puis décalée {#timesteps}
+
+SD3 tire $t=\mathrm{sigmoid}(u)$, avec $u\sim\mathcal N(0,1)$. Cette loi, dite **logit‑normale**, favorise les niveaux intermédiaires : 73 % des tirages tombent entre 0,25 et 0,75. Les deux extrémités sont plus faciles, car la prédiction optimale y est connue d'avance : $x_t-\mathbb E[x_0]$ à $t=1$, où $x_t$ est indépendant de $x_0$, et $-x_t$ à $t=0$, où il est indépendant de $\varepsilon$. Cette loi est décisive : parmi les 61 formulations que compare l'article, le rectified flow avec $t$ uniforme est moins bien classé que la prédiction de $\varepsilon$ avec le schedule de Stable Diffusion ; avec la loi logit-normale, il est premier.
+
+Il faut aussi décaler $t$ vers le bruit quand la résolution augmente : les pixels voisins d'une grande image sont presque égaux, et leur moyenne élimine une partie du bruit. À $t$ égal, une grande image est donc moins dégradée qu'une petite. Le décalage se calcule exactement pour une image constante.
+
+:::: {.proposition #prop-decalage}
+**Proposition 7.5 (décalage, Esser et al., 2024).** Soit une image constante, de valeur $c$ sur $n$ pixels, observée à travers $x_t=(1-t)\,c+t\,\varepsilon$, avec $\varepsilon\sim\mathcal N(0,I)$ et $0<t<1$.
+
+(i) La moyenne des pixels de $x_t$, divisée par $1-t$, estime $c$ sans biais, avec l'écart-type $t\,/\big((1-t)\sqrt n\big)$.
+
+(ii) Cet écart-type est le même sur $m$ pixels, à l'instant $t'$, si et seulement si
+
+::: cle
+$$t'=\frac{k\,t}{1+(k-1)\,t},\qquad k=\sqrt{m/n}$$
+:::
+::::
+
+::: {.preuve titre="Démonstration de la proposition 7.5, la densité obtenue et le code" idee="La moyenne de $n$ bruits indépendants a un écart-type $\sqrt n$ fois plus petit. On égalise ensuite les deux écarts-types."}
+**1. Le point (i).** La moyenne des pixels vaut $(1-t)\,c+t\,\bar\varepsilon$, où $\bar\varepsilon$, moyenne de $n$ gaussiennes indépendantes, suit la loi $\mathcal N(0,1/n)$. On divise par $1-t$.
+
+**2. Le point (ii).**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\dfrac{t'}{(1-t')\sqrt m}$ | $=\dfrac{t}{(1-t)\sqrt n}$ | même écart-type |
+| $\dfrac{t'}{1-t'}$ | $=\dfrac{k\,t}{1-t}$ | $k=\sqrt{m/n}$ |
+| $t'$ | $=\dfrac{k\,t}{1-t+k\,t}$ | $\frac{t'}{1-t'}=r$ équivaut à $t'=\frac r{1+r}$ |
+:::
+
+**3. La densité de $t$.** Le décalage déplace la loi logit-normale vers les forts niveaux de bruit.
+
+{{< figure pas-sd3 "La densité des instants $t$ tirés à l'entraînement. La loi logit-normale favorise le milieu ; un décalage $k=3$ déplace la médiane de 0,5 à 0,75." >}}
+
+**4. Le code** des deux corrections.
+
+{{< code rectified_flow/flow.py 25-28 >}}
+
+{{< code rectified_flow/flow.py 6-8 >}}
+:::
+
+Pour de vraies images, SD3 règle $k$ par des préférences humaines, et retient $k=3$ en 1024×1024, à l'entraînement comme à la génération.
+
+Le rectified flow fixe la perte et le sampler. SD3 change aussi le réseau $v_\theta$.
+
+## SD3 et FLUX {#mmdit n="16" grand="1"}
+
+{{< figure joint "Les tokens du texte et ceux de l'image forment une seule séquence. Une ligne de la matrice $A$ donne la part de son attention qu'un token accorde à chacun des autres. La ligne encadrée est celle d'un token d'image : un seul softmax y répartit l'attention entre les mots et l'image." >}}
+
+::: pourquoi
+- **Le problème.** En cross-attention, l'information va du texte vers l'image, jamais dans l'autre sens : les embeddings du prompt restent les mêmes d'un bloc à l'autre. Traiter texte et image par un même DiT leur imposerait des poids communs, alors que leurs distributions sont très différentes.
+- **L'idée.** MM‑DiT garde deux flux de tokens, chacun avec ses normalisations, ses projections et son MLP. Une seule attention, la joint attention, porte sur les deux séquences réunies : texte et image se mettent à jour l'un l'autre à chaque bloc.
+- **Ce qu'on y gagne.** Avec T5 comme text encoder et un latent à 16 canaux, les prompts composés sont mieux suivis, et le texte écrit dans l'image devient lisible. En contrepartie, l'attention porte sur tous les tokens réunis, et les modèles sont grands : 8 milliards de paramètres pour SD3, 12 pour FLUX.1.
+:::
+
+**MM‑DiT** (*multimodal DiT*), le réseau de SD3, est un [DiT](reseau.html#dit) à deux séquences de tokens, celle du texte et celle de l'image. Il prédit la vitesse $v$ à partir d'un latent bruité $z_t$, d'un instant $t$ et d'un prompt.
+
+### La joint attention
+
+::::: {.definition #joint-attention}
+**Définition 7.6 (joint attention).** Soit $X_{txt}\in\mathbb R^{L\times D}$ les tokens du texte et $X_{img}\in\mathbb R^{N\times D}$ ceux de l'image. Chaque flux calcule ses requêtes, ses clés et ses valeurs avec ses propres projections, par exemple $Q_{txt}=X_{txt}W^Q_{txt}$ et $Q_{img}=X_{img}W^Q_{img}$. On les réunit le long de la séquence, puis on applique une seule attention. Pour une tête de dimension $d_k$,
+
+::: cle
+$$\begin{bmatrix}Y_{txt}\\Y_{img}\end{bmatrix}=\underbrace{\mathrm{softmax}\!\left(\!\tfrac1{\sqrt{d_k}}\!\begin{bmatrix}Q_{txt}\\Q_{img}\end{bmatrix}\!\begin{bmatrix}K_{txt}\\K_{img}\end{bmatrix}^{\!\top}\right)}_{A\ \in\ \mathbb R^{(L+N)\times(L+N)}}\!\begin{bmatrix}V_{txt}\\V_{img}\end{bmatrix}$$
+:::
+:::::
+
+Les lignes de $A$ dont la requête vient de l'image réunissent sous un même softmax les deux attentions du U‑Net, la [cross‑attention](controle.html#attention-croisee) vers le texte et la self‑attention. Celles dont la requête vient du texte sont nouvelles : les tokens du prompt sont mis à jour en fonction de l'image, et le bloc suivant lit cette version à jour.
+
+{{< schema mmdit "Un bloc MM‑DiT : le texte $c$ en haut, l'image $x$ en bas, l'attention commune au centre. Le vecteur $y$ fournit les échelles $\gamma$, les décalages $\beta$ et les portes $\alpha$." >}}
+
+La sortie est redécoupée en $L$ tokens de texte et $N$ tokens d'image, puis chaque flux applique sa projection de sortie et son MLP, pondérés par une porte, comme dans [adaLN‑Zero](reseau.html#adaln-zero).
+
+{{< code mmdit/mmdit_block.py 89-102 >}}
+
+**Des poids séparés, une attention commune.** Dans un transformer, les tokens ne communiquent que par l'attention ; les normalisations, les projections et le MLP traitent chaque token seul. On peut donc adapter ces derniers à chaque modalité sans interrompre l'échange. Les paramètres doublent, mais pas le calcul, puisque chaque token ne traverse que ceux de son flux. Dans l'étude de l'article, MM‑DiT dépasse nettement le DiT aux poids partagés et le DiT à cross-attention.
+
+**La QK‑norm** divise les requêtes et les clés de chaque tête par leur moyenne quadratique (RMSNorm). Sans elle, en haute résolution et en précision mixte, les scores $QK^\top$ grandissent jusqu'à faire diverger la perte.
+
+### Les entrées : deux séquences et un vecteur
+
+{{< schema sd3 "SD3 en 1024×1024. Le prompt suit deux chemins : une séquence de 154 tokens, qui participe à l'attention, et un vecteur poolé, moins précis, qui module les blocs avec le timestep." >}}
+
+- **L'image.** $z_t$, de forme 16×128×128, est découpé en patchs de 2×2, soit $N=4096$ tokens de 64 valeurs, projetés à la largeur $D$ du modèle et complétés par un position embedding. Avec 16 canaux au lieu de 4, le latent [garde plus de détails](latent.html#echelle-latent), mais il faut un plus grand modèle pour en profiter.
+- **La séquence de texte.** Trois text encoders gelés encodent le prompt. Les sorties des deux CLIP, concaténées token par token (77×2048), sont complétées par des zéros jusqu'à la dimension 4096 ; celles de T5 (77×4096) viennent à la suite. Une couche linéaire projette ces $L=154$ tokens à la largeur $D$.
+- **Le vecteur global $y$.** Les vecteurs poolés des deux CLIP (768 + 1280) passent par un MLP et s'ajoutent à l'embedding du timestep. $y$ fournit les paramètres d'adaLN‑Zero de chaque bloc, comme le vecteur $c$ de [DiT](reseau.html#adaln-zero).
+
+La taille du modèle se règle par sa profondeur $d$ : $d$ blocs, $d$ têtes d'attention et $D=64\,d$, avec $d=38$ pour le plus grand.
+
+### Pourquoi T5 en plus de CLIP {#t5}
+
+Les embeddings de CLIP codent le contenu visuel, mais [peu l'ordre des mots](controle.html#ce-que-clip-apporte), et sa séquence est limitée à 77 tokens. T5‑XXL est un modèle de langue, entraîné sur du texte seul à reconstruire des passages masqués : chaque token y est encodé en fonction de toute la phrase, donc de sa syntaxe. Son encodeur est aussi bien plus lourd, avec 4,7 milliards de paramètres.
+
+T5 sert surtout à écrire du texte dans l'image. SD3 peut générer sans lui, car chaque encodeur est supprimé au hasard pendant l'entraînement : cette version est préférée au modèle complet dans 38 % des cas pour le texte écrit, 46 % pour le suivi du prompt et 50 % pour l'esthétique.
+
+Le suivi du prompt dépend aussi des légendes d'entraînement : SD3 en remplace la moitié par des descriptions plus détaillées, écrites par un modèle vision‑langage.
+
+### FLUX.1 : séparer, puis fusionner
+
+{{< schema flux "FLUX.1 : 19 blocs double-stream, semblables à ceux de SD3, puis 38 blocs single-stream." >}}
+
+FLUX.1, décrit ici d'après son [code d'inférence](https://github.com/black-forest-labs/flux), conserve la joint attention et le rectified flow. La séquence de texte vient de T5 seul, et CLIP ne fournit que le vecteur global. Trois autres points changent :
+
+- **Des blocs single-stream.** Après les blocs à poids séparés, texte et image forment une seule séquence, traitée par des blocs à poids partagés. Chacun calcule l'attention et le MLP en parallèle, à partir d'une même projection. Un tel bloc a plus de deux fois moins de paramètres : à taille égale, le réseau est plus profond.
+- **RoPE** (*rotary position embedding*). Au lieu d'ajouter un position embedding aux tokens, on applique aux requêtes et aux clés une rotation $R_p$, d'angle proportionnel à la position $p$. Comme $(R_pq)^\top(R_{p'}k)=q^\top R_{p'-p}\,k$, le score d'attention ne dépend que de la position relative. Une part des dimensions code la ligne, une autre la colonne.
+- **Une guidance distillée.** FLUX.1‑dev reçoit l'échelle de guidance $w$ en entrée, encodée comme $t$. Il est entraîné à reproduire directement la prédiction [guidée](controle.html#guidage) : une évaluation par pas au lieu de deux.
+
+::: {.aparte titre="Le bloc single-stream et RoPE : schéma et code"}
+{{< schema fluxsingle "Une première couche linéaire produit $Q$, $K$, $V$ et l'entrée du MLP ; une seconde fusionne les deux branches." >}}
+
+{{< code mmdit/single_block.py 32-42 >}}
+
+Pour RoPE, les dimensions d'une tête sont prises par paires, et chaque paire tourne à sa propre fréquence. Dans FLUX.1, 56 dimensions codent la ligne, 56 la colonne, et 16 un troisième axe, libre. Les tokens de texte sont tous en $(0,0,0)$.
+
+{{< code mmdit/rope.py 28-42 >}}
+
+Dans mon repo, la classe `MMDiT` couvre les deux modèles : sans bloc single-stream, c'est SD3 ; avec eux et RoPE, c'est FLUX.
+:::
+
+**Éditer une image** ne demande aucune couche de plus. [FLUX.1 Kontext](https://arxiv.org/abs/2506.15742) ajoute à la séquence les tokens, non bruités, de l'image de référence, et les distingue par une troisième coordonnée de RoPE. Le modèle peut alors suivre une instruction comme « enlève le chapeau », ce que l'[img2img](stable-diffusion.html#img2img) ne permet pas. À résolution égale, le nombre de tokens d'image double.
+
+### De SD 1.5 à FLUX, et la suite {#famille}
+
+::: tableau
+| | SD 1.5 | SDXL | SD3 (8B) | FLUX.1‑dev |
+|:--|:--|:--|:--|:--|
+| Réseau | U‑Net, 860 M | U‑Net, 2,6 Md | MM‑DiT, 8 Md | MM‑DiT, 12 Md |
+| Blocs transformer | 16 | 70 | 38 | 19 + 38 |
+| Text encoders | CLIP | 2 CLIP | 2 CLIP + T5 | CLIP + T5 |
+| Entrée du texte | cross-attention | cross-attention | joint attention | joint attention |
+| Vecteur global | $t$ | $t$, texte poolé, taille et cadrage | $t$, texte poolé | $t$, texte poolé, $w$ |
+| Canaux du latent | 4 | 4 | 16 | 16 |
+| Prédiction | $\varepsilon$ | $\varepsilon$ | $\varepsilon-x_0$ | $\varepsilon-x_0$ |
+:::
+
+Les modèles publiés depuis remplacent CLIP et T5 par un grand modèle de langue, souvent multimodal. La plupart fusionnent plus tôt les deux flux, et une version distillée génère une image en 4 à 16 pas.
+
+:::::: {.aparte titre="La famille en un tableau : seize modèles, de DDPM à 2026"}
+Une ligne par modèle qui a introduit une idée reprise ensuite. Les tailles sont celles du débruiteur, sans text encoder ni VAE.
+
+:::: {.tableau .famille}
+| Modèle | Espace, canaux | Réseau | Texte | Prédiction | Ce qu'il introduit |
+|:--|:--|:--|:--|:--|:--|
+| [DDPM](https://arxiv.org/abs/2006.11239), 2020 | pixels | U‑Net, 36 M | aucun | $\varepsilon$ | la perte simplifiée sur le bruit |
+| [ADM](https://arxiv.org/abs/2105.05233), 2021 | pixels | U‑Net, 554 M | une classe | $\varepsilon$ | la classifier guidance ; une FID meilleure que celle des GAN |
+| [DALL·E 2](https://arxiv.org/abs/2204.06125), 2022 | pixels, cascade | U‑Net, 3,5 Md | CLIP | $\varepsilon$ | un prior qui génère d'abord l'embedding CLIP de l'image |
+| [Imagen](https://arxiv.org/abs/2205.11487), 2022 | pixels, cascade | U‑Net, 2 Md | T5‑XXL | $\varepsilon$ | un modèle de langue gelé comme text encoder |
+| [SD 1.x](https://arxiv.org/abs/2112.10752), 2022 | latent, 4 | U‑Net, 860 M | CLIP ViT‑L | $\varepsilon$ | le latent et la cross-attention |
+| SD 2.x, 2022 | latent, 4 | U‑Net, 865 M | OpenCLIP ViT‑H | $\varepsilon$ en 512×512, $v$ en 768×768 | la v‑prediction de [Salimans et Ho (2022)](https://arxiv.org/abs/2202.00512), dans un modèle latent publié |
+| [SDXL](https://arxiv.org/abs/2307.01952), 2023 | latent, 4 | U‑Net, 2,6 Md | CLIP ViT‑L + bigG | $\varepsilon$ | le micro-conditioning |
+| [PixArt‑α](https://arxiv.org/abs/2310.00426), 2023 | latent, 4 | DiT, 0,6 Md | Flan‑T5‑XXL | $\varepsilon$ | un DiT à cross-attention, peu coûteux à entraîner |
+| [SD3](https://arxiv.org/abs/2403.03206), 2024 | latent, 16 | MM‑DiT, 8 Md | 2 CLIP + T5‑XXL | $\varepsilon-x_0$ | la joint attention et la loi logit-normale |
+| [FLUX.1](https://github.com/black-forest-labs/flux), 2024 | latent, 16 | MM‑DiT, 12 Md | CLIP + T5‑XXL | $\varepsilon-x_0$ | les blocs single-stream ; la guidance distillée de [Meng et al. (2022)](https://arxiv.org/abs/2210.03142), dans un modèle publié |
+| [Qwen‑Image](https://arxiv.org/abs/2508.02324), 2025 | latent, 16 | MM‑DiT, 20 Md | Qwen2.5‑VL | $\varepsilon-x_0$ | un modèle vision‑langage comme text encoder |
+| [FLUX.2](https://github.com/black-forest-labs/flux2), 2025 | latent, 32 | MM‑DiT, 32 Md | Mistral Small 3.2 | $\varepsilon-x_0$ | 48 blocs single-stream sur 56, modulation partagée |
+| [Z‑Image](https://arxiv.org/abs/2511.22699), 2025 | latent, 16 | DiT, 6 Md | Qwen3‑4B | $\varepsilon-x_0$ | uniquement des blocs single-stream ; 8 pas une fois distillé |
+| [Qwen‑Image‑2.0](https://arxiv.org/abs/2605.10730), 2026 | latent, 64 | MM‑DiT, taille non publiée | Qwen3‑VL | non précisée | un VAE qui réduit 16 fois par côté ; 4 pas une fois distillé |
+| [HiDream‑O1‑Image](https://arxiv.org/abs/2605.11061), 2026 | pixels | transformer, 8 Md | le même réseau | $x_0$ | ni VAE, ni text encoder séparé |
+| [FLUX.3 Image Klein](https://github.com/black-forest-labs/flux-3-image-klein), 2026 | latent, 32 | MM‑DiT, 5,6 Md | Qwen3‑VL‑4B | $\varepsilon-x_0$ | une fois distillé, un saut appris [de $t$ à $r$](echantillonner.html#distillation), en 16 pas |
+::::
+::::::
+
+Tous ces modèles génèrent une seule image. Une vidéo en demande plusieurs, cohérentes entre elles.
+
+## Vidéo {#video n="17" grand="1"}
+
+{{< figure espace-temps "Le token jaune lit d'abord les tokens de sa propre image (en orange), puis ceux de même position dans les autres images (en violet) ; une flèche va du token qui lit au token lu. Le token encadré de l'image 4 ne lui parvient qu'indirectement, par le token violet de la même image, qui l'a lu dans le bloc spatial." >}}
+
+::: pourquoi
+- **Le problème.** Seize images donnent seize fois plus de tokens, et une attention complète coûte 256 fois plus. Débruiter chaque image séparément évite ce coût, mais rien n'impose alors que les images se suivent.
+- **L'idée.** Factoriser l'attention en deux : des blocs spatiaux, entre les tokens d'une même image, alternent avec des blocs temporels, entre les tokens de même position. Seule change la forme du tenseur donné au bloc.
+- **Ce qu'on y gagne.** Quinze fois moins de paires à comparer, et un modèle d'images déjà entraîné peut servir de base. Mais deux positions à deux instants ne sont reliées qu'indirectement, ce qui rend les grands mouvements difficiles : les modèles récents compressent plutôt le temps, et [reviennent à l'attention complète](#video-3d).
+:::
+
+Une vidéo est une suite de $F$ images. Encodée image par image, elle donne $F$ latents, donc $F\cdot P$ tokens à raison de $P$ patchs par image.
+
+### Factoriser l'attention
+
+Une self-attention sur tous les tokens calcule un score par paire, soit $(F\cdot P)^2$ scores. La factorisation la remplace par deux attentions successives :
+
+- **spatiale**, entre les $P$ tokens d'une même image. Le tenseur a la forme `(B·F, P, D)` : les images sont rangées dans la dimension de batch.
+- **temporelle**, entre les $F$ tokens situés à la même position. Le tenseur a la forme `(B·P, F, D)` : ce sont les positions qui sont dans le batch.
+
+::: cle
+$$\underbrace{(F\cdot P)^2}_{\text{complète}}\quad\longrightarrow\quad\underbrace{F\cdot P^2}_{\text{spatiale}}+\underbrace{P\cdot F^2}_{\text{temporelle}}$$
+:::
+
+Pour 16 images de 256 tokens, on passe de 16,8 à 1,1 million de paires, soit quinze fois moins.
+
+### Latte : un DiT aux blocs alternés
+
+{{< schema latte "Latte : des blocs de DiT, spatiaux puis temporels en alternance." >}}
+
+Chaque image est encodée par le VAE d'images, découpée en patchs, et reçoit le même position embedding en deux dimensions. L'attention ne connaît pas l'ordre des images : on ajoute donc aux tokens un position embedding temporel, une seule fois, avant le premier bloc temporel.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 14 : une paire de blocs de Latte**
+
+1. entrée : $x$, de forme $(B\cdot F,\ P,\ D)$
+2. $x\leftarrow\mathrm{BlocSpatial}(x,c)$
+3. ranger $x$ en $(B\cdot P,\ F,\ D)$
+4. **si** c'est la première paire, ajouter la position temporelle
+5. $x\leftarrow\mathrm{BlocTemporel}(x,c)$
+6. ranger $x$ en $(B\cdot F,\ P,\ D)$
+7. **renvoyer** $x$
+:::
+::::
+:::: {}
+{{< code video/latte.py 71-80 >}}
+::::
+:::::
+
+Latte s'entraîne aussi sur des images isolées, ce qui diversifie les apparences apprises. Seuls les blocs spatiaux traitent ces images, qui n'ont pas de voisine dans le temps.
+
+::: {.aparte titre="Les autres agencements comparés par Latte, et le découpage en tubes"}
+{{< schema latte-variantes "En orange l'attention spatiale, en violet l'attention temporelle." >}}
+
+La variante 1, alternée, obtient la meilleure FVD, l'équivalent de la FID pour la vidéo. La variante 4 est la moins bonne, mais elle ne demande qu'environ un quart du calcul des autres.
+
+Une autre option est de découper la vidéo en **tubes**, des patchs qui couvrent plusieurs images. Il y a moins de tokens, mais la FVD est nettement moins bonne ; les auteurs l'attribuent à une perte d'information dès l'embedding.
+
+Pour l'entraînement joint, 8 images tirées au hasard dans le jeu de données s'ajoutent à chaque clip de 16 images consécutives. La FVD baisse sur les quatre jeux de données de l'article, de 478 à 202 sur UCF101 par exemple. La dernière version de l'article fait aussi passer ces images par les blocs temporels, avec un masque qui limite chacune à elle-même.
+:::
+
+### Partir d'un modèle d'images : Stable Video Diffusion
+
+{{< schema svd "Les couches temporelles ajoutées sont marquées « nouveau »." >}}
+
+[Stable Video Diffusion](https://arxiv.org/abs/2311.15127) part d'un U‑Net préentraîné sur des images, auquel il manque surtout le mouvement. Il insère une couche temporelle après chaque couche spatiale : une convolution 3×1×1 après chaque ResNet block, une attention temporelle après chaque transformer. Un scalaire appris $w$ mélange les deux sorties :
+
+$$h'=\alpha\,h_{\text{espace}}+(1-\alpha)\,h_{\text{temps}},\qquad\alpha=\mathrm{sigmoid}(w)$$
+
+La couche temporelle est résiduelle : $h_{\text{temps}}=h_{\text{espace}}+f(h_{\text{espace}})$. Si la dernière couche de $f$ est initialisée à zéro, comme dans [ControlNet](controle.html#zero-convolutions), alors $h'=h_{\text{espace}}$ : on part exactement du modèle d'images.
+
+::: {.aparte titre="Le code d'une couche temporelle, et le conditionnement par une image"}
+{{< code video/temporal_layers.py 43-50 >}}
+
+Mon code initialise à zéro la fin des deux types de couches temporelles, le code officiel celle des convolutions seulement.
+
+Le modèle publié anime une image donnée, qui entre de deux façons : son embedding CLIP remplace le texte dans la cross-attention, et son latent, recopié sur toutes les images, est concaténé au bruit. L'entrée a donc 8 canaux au lieu de 4.
+:::
+
+### Compresser le temps, et revenir à l'attention complète {#video-3d}
+
+Les modèles récents reviennent à une attention complète, dans un latent où le temps est lui aussi compressé, car la factorisation a une limite. Quand une main traverse l'écran, elle change de position d'une image à l'autre, alors que l'attention temporelle ne compare que des positions identiques. L'information passe donc par des tokens intermédiaires, qui doivent la transmettre en plus de leur propre contenu, ce qui est difficile à apprendre : les objets se déforment lors des grands mouvements.
+
+L'attention complète relie ces tokens directement, à condition d'en réduire le nombre. C'est le rôle du **VAE 3D**, qui divise le temps par 4, et chaque côté par 8. Ses convolutions temporelles sont **causales** : une image n'est encodée qu'à partir d'elle-même et des précédentes. La première est donc encodée seule : une image isolée est une vidéo d'un seul instant, et le même modèle s'entraîne sur les deux.
+
+::: tableau
+| | [CogVideoX](https://arxiv.org/abs/2408.06072) | [HunyuanVideo](https://arxiv.org/abs/2412.03603) | [Wan 2.1](https://arxiv.org/abs/2503.20314) |
+|:--|:--|:--|:--|
+| Année, taille | 2024, 5 Md | 2024, 13 Md | 2025, 14 Md |
+| Compression, temps × hauteur × largeur | 4×8×8 | 4×8×8 | 4×8×8 |
+| Canaux du latent | 16 | 16 | 16 |
+| Attention entre tokens vidéo | complète | complète | complète |
+| Texte | T5, joint attention | modèle multimodal, joint attention | umT5, cross-attention |
+| Prédiction | $v$ | $\varepsilon-x_0$ | $\varepsilon-x_0$ |
+:::
+
+Le coût reste élevé. Pour 129 images en 1280×720, HunyuanVideo obtient $1+128/4=33$ instants, car la première image est encodée seule, et 45×80 tokens par instant, soit 118 800 tokens et 14 milliards de paires par couche ; sans compression du temps, il y en aurait quinze fois plus. L'attention complète donne cependant de meilleurs résultats, et profite des calculs optimisés pour les longues séquences des modèles de langue.
+
+::: retenir
+- **Rectified flow** : $x_t=(1-t)\,x_0+t\,\varepsilon$, et l'on régresse $\varepsilon-x_0$. L'optimum est la vitesse marginale $u_t(x)=\mathbb E[\varepsilon-x_0\mid x_t=x]$, et l'ODE $\dot x=u_t(x)$ transporte $\mathcal N(0,I)$ vers les données.
+- **Lien avec la diffusion** : les segments sont droits, les trajectoires courbes. Celles-ci sont les trajectoires de la probability flow ODE, à une échelle et à un changement de temps près ; seuls changent la répartition des pas, la cible et la pondération.
+- **Décalage selon la résolution** : $t'=\frac{kt}{1+(k-1)t}$, avec $k=\sqrt{m/n}$. Une image plus grande demande plus de bruit.
+- **MM‑DiT** : deux jeux de poids, une seule attention sur $L+N$ tokens. Le texte est mis à jour en fonction de l'image.
+- **Vidéo** : $(FP)^2\to FP^2+PF^2$, par un simple changement de forme. Les modèles récents compressent le temps par 4 et reviennent à l'attention complète.
+:::
+
+::: suivant
+De DDPM à la vidéo, un modèle de diffusion reste un réseau entraîné à débruiter, que l'on applique plusieurs fois de suite à partir d'un bruit pur. Le chemin suivi, l'architecture et l'espace de travail ont changé ; [la carte](index.html) permet de revoir chacune de ces idées.
+:::
+
+## Sources
+
+- [Flow matching](https://arxiv.org/abs/2210.02747), [rectified flow](https://arxiv.org/abs/2209.03003), et [Diffusion meets flow matching](https://diffusionflow.github.io/) sur leur équivalence avec la diffusion. Sur les ODE et la vraisemblance : [Neural ODE](https://arxiv.org/abs/1806.07366).
+- [SD3](https://arxiv.org/abs/2403.03206), et le [code de FLUX](https://github.com/black-forest-labs/flux). Sur T5 et CLIP : [Imagen](https://arxiv.org/abs/2205.11487).
+- Vidéo : [Latte](https://arxiv.org/abs/2401.03048) et [son code](https://github.com/Vchitect/Latte), [Stable Video Diffusion](https://github.com/Stability-AI/generative-models/blob/main/sgm/modules/diffusionmodules/video_model.py), [CogVideoX](https://arxiv.org/abs/2408.06072), [HunyuanVideo](https://arxiv.org/abs/2412.03603), [Wan](https://arxiv.org/abs/2503.20314).
+- [Diffusion models for video generation](https://lilianweng.github.io/posts/2024-04-12-diffusion-video/), de Lilian Weng.

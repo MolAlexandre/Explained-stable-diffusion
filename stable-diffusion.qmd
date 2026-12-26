@@ -1,0 +1,296 @@
+---
+title: "Stable Diffusion"
+description: "Stable Diffusion est un modèle de diffusion latente conditionné par un texte : un VAE définit le latent, CLIP encode le prompt, et un U‑Net débruite le latent. Le U‑Net, évalué à chaque pas, représente 97 % du calcul. SDXL concentre ses transformers aux basses résolutions, et reçoit en condition la taille et le cadrage des images d'entraînement."
+page: stable-diffusion
+racine: ""
+repo: [stable_diffusion/text/clip_text.py, stable_diffusion/text2img/u_net_text.py, stable_diffusion/text2img/text_to_image.py, stable_diffusion/sdxl/sdxl.py, stable_diffusion/sdxl/micro_conditioning.py]
+papier: [{ nom: "Rombach et al., 2022", url: "https://arxiv.org/abs/2112.10752" }, { nom: "Code officiel", url: "https://github.com/CompVis/stable-diffusion" }, { nom: "SDXL, 2023", url: "https://arxiv.org/abs/2307.01952" }]
+---
+
+## Stable Diffusion {#sd n="13" grand="1"}
+
+{{< figure sd-trajet "Le trajet complet, du prompt et du bruit à l'image. À chaque pas de la boucle, un latent $z_t$ de 64×64 devient $z_r$, moins bruité. Les pourcentages sont des parts du calcul total. Les latents sont dessinés en fausses couleurs." >}}
+
+::: pourquoi
+- **Le problème.** On veut générer une image de 512×512 pixels à partir d'un texte. En pixels, chaque évaluation du réseau coûte trop cher à cette résolution : DALL‑E 2 et Imagen, en 2022, génèrent une petite image, puis l'agrandissent par des modèles de super‑résolution.
+- **L'idée.** Composer trois réseaux entraînés séparément : un VAE, qui définit le latent, un text encoder gelé, et un U‑Net, qui débruite le latent en lisant le texte par cross-attention. Seul le U‑Net est évalué à chaque pas.
+- **Ce qu'on y gagne.** La haute résolution n'est traitée qu'une fois, par le décodeur, et une image de 512×512 se génère en 50 pas sur une seule carte graphique. La qualité reste bornée par ce que le VAE et le text encoder conservent.
+:::
+
+### Trois réseaux, un seul dans la boucle
+
+Soit $y$ un prompt et $x\in\mathbb R^{3\times512\times512}$ une image. On cherche à échantillonner $q(x\mid y)$. Stable Diffusion apprend la distribution d'un latent de $x$ sachant le texte, puis décode ce latent.
+
+::: {.definition #modele-sd}
+**Définition 6.1 (Stable Diffusion).** Soit $\mathcal E$ et $\mathcal D$ l'encodeur et le décodeur d'un [VAE](latent.html#vae) déjà entraîné, $\kappa>0$ son [facteur d'échelle](latent.html#echelle-latent), et $\tau$ un text encoder gelé. On note $z_0=\kappa\,\mathcal E(x)$ le latent et $c=\tau(y)$ le contexte. Le modèle est une diffusion conditionnelle sur $z_0$ : un réseau $\varepsilon_\theta(z_t,t,c)$ prédit le bruit $\varepsilon$ contenu dans
+
+$$z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\qquad\varepsilon\sim\mathcal N(0,I)$$
+
+Pour générer, un sampler mène de $z_T\sim\mathcal N(0,I)$ à $z_0$, et l'image est $\mathcal D(z_0/\kappa)$.
+:::
+
+Stable Diffusion n'introduit donc aucun principe nouveau. La théorie des pages [1](debruiter.html) et [2](echantillonner.html) s'applique telle quelle, avec $z_0$ à la place de $x_0$, et le réseau estime le [score](echantillonner.html#score) de $z_t$ [sachant le texte](controle.html#debruiteur-conditionnel). Deux choses changent par rapport au modèle texte-image de l'[article de diffusion latente](https://arxiv.org/abs/2112.10752) : le text encoder, repris de CLIP et gelé au lieu d'être entraîné avec le U‑Net, et l'entraînement, mené jusqu'en 512×512 sur un sous-ensemble de LAION‑5B.
+
+::: tableau
+| Réseau | Reçoit | Rend | Paramètres | Entraînement |
+|:--|:--|:--|--:|:--|
+| VAE, encodeur $\mathcal E$ | image, 3×512×512 | latent, 4×64×64 | 34 M | en premier, sans texte, puis gelé |
+| VAE, décodeur $\mathcal D$ | latent, 4×64×64 | image, 3×512×512 | 49 M | avec l'encodeur, puis gelé |
+| Text encoder $\tau$ : CLIP ViT‑L/14 | 77 tokens | contexte $c$, 77×768 | 123 M | par OpenAI, sur des paires image et légende ; gelé |
+| [U‑Net](reseau.html#unet) $\varepsilon_\theta$ | $z_t$, 4×64×64 ; $t$ ; $c$ | bruit prédit, 4×64×64 | 860 M | le seul que l'on entraîne ici |
+:::
+
+Ces réseaux ne communiquent que par le latent et le contexte. On peut donc changer de sampler, ou améliorer le décodeur, sans réentraîner le U‑Net.
+
+**Pourquoi entraîner le VAE à part.** Entraînés ensemble, l'autoencodeur et le débruiteur auraient des objectifs contraires, car le latent le plus facile à débruiter est celui qui contient le moins d'information ([Leng et al., 2025](https://arxiv.org/abs/2504.10483) le mesurent). Il faudrait alors pondérer la reconstruction et la génération l'une par rapport à l'autre. En deux étapes, cette pondération disparaît, et le même autoencodeur sert à plusieurs modèles.
+
+**Pourquoi geler le text encoder.** CLIP a déjà appris à [associer les mots à leur contenu visuel](controle.html#ce-que-clip-apporte), sur 400 millions de couples. Gelé, il ne demande aucun gradient et ajoute très peu de calcul à l'entraînement.
+
+### L'entraînement : seul le U‑Net apprend {#entrainement}
+
+On minimise la [perte de DDPM](debruiter.html#perte-simple) sur le latent, avec le contexte en entrée :
+
+::: cle
+$$\mathcal L=\mathbb E_{x,y,t,\varepsilon}\,\big\lVert\varepsilon-\varepsilon_\theta(z_t,t,c)\big\rVert^2$$
+:::
+
+{{< schema sd-train "L'image et sa légende traversent chacune un réseau gelé ; le gradient de la perte ne met à jour que le U‑Net." >}}
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 9 : entraînement**
+
+1. **répéter**
+2. [$(x,y)$ : une image et sa légende]{.dans}
+3. [avec probabilité 0,1 : $y$ = la phrase vide]{.dans}
+4. [$z_0=\kappa\,\mathcal E(x)$, $\ c=\tau(y)$]{.dans}
+5. [$t\sim\mathcal U(\{1,\dots,T\})$, $\ \varepsilon\sim\mathcal N(0,I)$]{.dans}
+6. [$z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$]{.dans}
+7. [descente de gradient sur ${\nabla_\theta\,\lVert\varepsilon-\varepsilon_\theta(z_t,t,c)\rVert^2}$]{.dans}
+8. **jusqu'à** convergence
+:::
+::::
+:::: {}
+{{< code stable_diffusion/text2img/text_to_image.py 62-75 >}}
+::::
+:::::
+
+Deux lignes diffèrent de l'[algorithme 1](debruiter.html#algorithmes) : la mise à l'échelle du latent (ligne 4), par le facteur $\kappa=0{,}18215$, et la légende effacée une fois sur dix (ligne 3), qui [entraîne la prédiction sans prompt](controle.html#cfg-algorithme) dont le CFG a besoin.
+
+### La génération : du prompt à l'image {#generation}
+
+Le prompt et la phrase vide sont encodés une seule fois. La boucle part de $z_T$. À chaque pas, le [CFG](controle.html#guidage) combine la prédiction avec le prompt et la prédiction sans prompt, selon un poids $w$. Le sampler, par exemple [DDIM](echantillonner.html#sauter), passe alors du timestep $t$ au timestep retenu suivant, $r$. Le latent final est décodé une seule fois.
+
+{{< schema sd-vue "Les réglages du script officiel : 50 pas et $w=7{,}5$. Le **+** ouvre le détail d'une pièce." >}}
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 10 : du prompt à l'image**
+
+1. $c=\tau(y)$, $\ c_\varnothing=\tau(\text{phrase vide})$
+2. $z_T\sim\mathcal N(0,I)$
+3. **pour** chaque timestep retenu $t$, de $T$ vers 1 **faire**
+4. [$\varepsilon_c=\varepsilon_\theta(z_t,t,c)$, $\ \varepsilon_\varnothing=\varepsilon_\theta(z_t,t,c_\varnothing)$]{.dans}
+5. [$\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)$]{.dans}
+6. [$z_r$ : une transition de DDIM, avec $\tilde\varepsilon$]{.dans}
+7. **fin pour**
+8. **renvoyer** $\mathcal D(z_0/\kappa)$
+:::
+::::
+:::: {}
+{{< code stable_diffusion/text2img/text_to_image.py 87-100 >}}
+::::
+:::::
+
+**Ce que coûte une image.** Une évaluation du U‑Net demande 402 milliards de multiplications‑additions. Le CFG en exige deux par pas, donc cent pour 50 pas. Le décodeur demande 1 257 milliards de multiplications‑additions, une seule fois, soit 3 % du total ; le text encoder, moins de 0,1 %. En pixels, une seule évaluation de ce U‑Net coûterait 680 fois plus, surtout à cause de la [self-attention](reseau.html#cout-attention).
+
+### Dans le U‑Net : le timestep par addition, le texte par attention {#dans-le-unet}
+
+{{< zoom sd-vue:U>sd-unet "Quatre résolutions, 12 skip connections, 16 blocs transformer. **t** marque les blocs qui reçoivent le timestep, **c** ceux qui lisent le texte." >}}
+
+Le U‑Net est celui de la [page 3](reseau.html#unet), élargi : 320 canaux en 64×64, puis 640, 1280 et 1280 en 32×32, 16×16 et 8×8. À chaque résolution, l'encodeur enchaîne deux fois un ResNet block et un transformer. Chaque étage transmet trois skip connections : son entrée, puis la sortie de chacune de ces deux paires. Le décodeur enchaîne donc trois paires, une par skip connection. En 8×8, il n'y a que des ResNet blocks, sauf dans le bottleneck, qui garde un transformer.
+
+Les deux conditions n'ont pas la même nature, et n'entrent donc pas au même endroit.
+
+- **Le timestep est le même pour toutes les positions.** Son embedding, de dimension 1280, est projeté puis ajouté aux features dans chaque ResNet block.
+- **Le texte doit être lu différemment selon la position.** Chaque transformer applique une self-attention entre positions, une [cross-attention](controle.html#attention-croisee) dont les clés et les valeurs viennent de $c$, puis un MLP.
+
+::: {.aparte titre="Une résolution de l'encodeur en détail, et le code d'une évaluation du U‑Net"}
+{{< zoom sd-unet:e1>sd-etage "ResNet block et transformer alternent. Chacun des deux transformers et la convolution de réduction produisent une skip connection." >}}
+
+Le MLP du transformer est un GEGLU : la moitié des canaux, passée dans une GELU, multiplie l'autre moitié.
+
+{{< zoom spatialtr:ff>geglu "Une même couche linéaire calcule le contenu $a$ et la porte $b$ ; la sortie est $a\odot\mathrm{GELU}(b)$." >}}
+
+Dans mon code, l'encodeur empile les features et chaque bloc du décodeur en dépile une. Aux tailles de SD 1.5, `UNetText` a 859 520 964 paramètres, le compte exact du modèle publié.
+
+{{< code stable_diffusion/text2img/u_net_text.py 113-138 >}}
+:::
+
+### Img2img : partir d'une image existante {#img2img}
+
+Pour modifier une image, on l'encode, on bruite son latent jusqu'à un timestep intermédiaire, puis on exécute la fin de la boucle avec le nouveau prompt. C'est la méthode [SDEdit](https://arxiv.org/abs/2108.01073).
+
+Le timestep de départ fixe ce qui est conservé, car le bruit masque d'abord les hautes fréquences, donc les détails ; la composition et les couleurs ne disparaissent qu'à fort bruit. Il se règle par un paramètre, la **strength** $s\in[0,1]$ : sur $N$ pas prévus, seuls les $sN$ derniers sont exécutés. À $s=0$, on retrouve l'image, à l'erreur de reconstruction du VAE près. À $s=0{,}75$, la valeur du script officiel, le latent bruité garde 24 % de l'amplitude du signal ; à $s=1$, il n'en garde que 7 %.
+
+{{< code stable_diffusion/text2img/text_to_image.py 109-116 >}}
+
+### Les limites {#limites-sd}
+
+- **Les détails fins.** Un bloc de 8×8 pixels en couleur, soit 192 valeurs, est codé par 4 nombres. Pour un petit visage ou du texte, une partie de l'information est perdue dès l'encodage, et le décodeur la remplace par des détails plausibles.
+- **Les relations entre objets.** Le modèle hérite des limites de CLIP, qui [représente mal l'ordre des mots](controle.html#ce-que-clip-apporte) : les couleurs ou les positions de deux objets peuvent être échangées.
+- **La luminosité moyenne.** Les images très sombres ou très claires sont difficiles à obtenir. À l'entraînement, le dernier état $z_T$ garde 7 % de l'amplitude du signal, assez pour y lire la moyenne de l'image, car celle du bruit, sur 64×64 positions, est presque nulle. À la génération, on part d'un bruit pur, que le réseau interprète donc comme une image de luminosité moyenne. [Lin et al. (2023)](https://arxiv.org/abs/2305.08891) corrigent le schedule pour que $\bar\alpha_T=0$.
+- **La résolution.** Au-delà de 512×512, la taille des images d'entraînement, [des objets se répètent](https://arxiv.org/abs/2310.07702) et la composition se dégrade. C'est le point de départ de SDXL.
+
+::: {.aparte titre="Mon implémentation et Stable Diffusion 1.x, écart par écart"}
+Les blocs et leur ordre sont ceux de Stable Diffusion. Les tailles sont réduites pour MNIST.
+
+::: tableau
+| Pièce | Mon repo | Stable Diffusion 1.x |
+|:--|:--|:--|
+| Images | MNIST, 1×32×32 | 3×512×512 |
+| Légendes | fabriquées à partir de l'étiquette : « a handwritten three » | celles du web |
+| Text encoder | 4 couches, largeur 256, 16 tokens, entraîné avec le U‑Net ; `clip_dir` charge CLIP à la place | CLIP ViT‑L, gelé, 77 tokens |
+| U‑Net | 3 résolutions, 34,9 M | 4 résolutions, 860 M |
+| Noise schedule | $\beta$ linéaire, de 0,0001 à 0,02 | $\sqrt\beta$ linéaire, $\beta$ de 0,00085 à 0,012 |
+| [EMA](debruiter.html#ema) des poids | 0,999 | 0,9999 |
+| CFG | $w=4$ | $w=7{,}5$ |
+:::
+:::
+
+## SDXL {#sdxl n="14" grand="1"}
+
+{{< figure sdxl-changements "1. À chaque résolution du U‑Net, un ResNet block (en bleu) et les blocs transformer qui le suivent (en orange). 2. Les embeddings lus par la cross-attention. 3. Une image d'entraînement, la fenêtre que l'on y découpe, et les six nombres transmis au réseau." >}}
+
+::: pourquoi
+- **Le problème.** En 1024×1024, le U‑Net de SD 1.5 consacrerait 54 % de son calcul à sa plus haute résolution, qui ne contient que 3 % de ses paramètres. Entraîné sur des images recadrées au hasard, il génère aussi des sujets coupés.
+- **L'idée.** Déplacer les transformers vers les basses résolutions et lire le prompt avec deux text encoders. Donner en condition au réseau la taille d'origine et le cadrage de chaque image d'entraînement : c'est le micro‑conditioning.
+- **Ce qu'on y gagne.** Des images de 1024×1024, et un sujet entier quand on demande un recadrage nul. Dans l'étude de l'article, SDXL et sa variante avec refiner, un second modèle qui retouche le latent, recueillent ensemble 85 % des préférences, contre 15 % pour SD 1.5 et SD 2.1. Une évaluation du U‑Net coûte huit fois plus de calcul.
+:::
+
+SDXL garde la structure de la [définition 6.1](#modele-sd) : un VAE, des text encoders gelés, un U‑Net qui prédit $\varepsilon$, le CFG.
+
+::: tableau
+| | SD 1.5 | SDXL |
+|:--|:--|:--|
+| Image et latent | 512×512, latent 4×64×64 | 1024×1024, latent 4×128×128 |
+| U‑Net, paramètres | 860 M | 2,57 Md |
+| Une évaluation, en multiplications‑additions | 402 milliards | 3 381 milliards |
+| Canaux par résolution | 320, 640, 1280, 1280 | 320, 640, 1280 |
+| Blocs transformer après chaque ResNet block | 1, 1, 1, 0 | 0, 2, 10 |
+| Text encoders | CLIP ViT‑L, 123 M | CLIP ViT‑L et OpenCLIP ViT‑bigG, 817 M |
+| Contexte de la cross-attention | 77×768 | 77×2048 |
+| Vecteur ajouté au timestep | aucun | texte poolé et 6 nombres, 2816 valeurs |
+| Facteur d'échelle $\kappa$ | 0,18215 | 0,13025 |
+:::
+
+### L'attention se concentre à basse résolution {#attention-basse-resolution}
+
+SDXL place ses blocs transformer là où la [self-attention](reseau.html#cout-attention) coûte le moins, à basse résolution. Un seul bloc par ResNet block en 128×128 augmenterait le calcul du U‑Net de 30 %, pour 0,7 % de paramètres en plus.
+
+{{< schema sdxl "Une barre orange est un bloc transformer : aucun en 128×128, deux à la suite en 64×64, dix en 32×32." >}}
+
+La quatrième résolution, de 16×16, est supprimée. Le U‑Net passe de 16 à 70 blocs transformer, et 93 % de ses paramètres sont en 32×32.
+
+### Deux text encoders, et un vecteur global {#deux-text-encoders}
+
+La cross-attention reçoit un contexte de 77×2048. Le prompt est encodé par CLIP ViT‑L, comme dans SD 1.5, et par OpenCLIP ViT‑bigG, plus grand ; on concatène les deux embeddings de chaque token, lus à l'avant-dernière couche, soit 768 + 1280 = 2048 valeurs.
+
+OpenCLIP fournit en plus un **vecteur poolé** : sa sortie au token de fin, de dimension 1280, entraînée à résumer la phrase entière. Comme ce vecteur ne dépend pas de la position, il suit le même chemin que le timestep.
+
+### Le micro-conditioning : décrire le cadrage de chaque image {#micro-conditioning}
+
+SDXL indique au réseau comment chaque image d'entraînement a été préparée, par un vecteur $m$ de six nombres : la taille d'origine, le coin du recadrage et la taille visée. Les images d'un batch doivent avoir les mêmes dimensions, et les y ramener introduit deux défauts, que le modèle apprend à reproduire.
+
+- **L'agrandissement.** Agrandir une petite image la rend floue. L'écarter coûte des données : avec un côté minimal de 256 pixels, SDXL en aurait perdu 39 %.
+- **Le recadrage.** Un carré découpé au hasard dans une image rectangulaire coupe des sujets, et le modèle génère à son tour des têtes hors cadre.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 11 : préparer une image**
+
+1. $x$ : une image de taille $(h,l)$
+2. $(h',l')$ : la taille visée
+3. redimensionner $x$ à la plus petite taille qui couvre $(h',l')$
+4. tirer un coin $(\text{haut},\text{gauche})$ parmi les positions possibles
+5. découper dans $x$ la fenêtre $(h',l')$ à partir de ce coin
+6. **renvoyer** $x$ et $m=(h,\,l,\,\text{haut},\,\text{gauche},\,h',\,l')$
+:::
+::::
+:::: {}
+{{< code stable_diffusion/sdxl/micro_conditioning.py 14-21 >}}
+
+La première fonction encode chaque nombre par des sinusoïdes de dimension 256, comme un timestep. La seconde donne les valeurs demandées à la génération : une grande image d'origine, jamais recadrée.
+::::
+:::::
+
+Une condition suffit à isoler ces défauts, car elle change la distribution que le réseau apprend.
+
+::: {.proposition #condition-ou-melange}
+**Proposition 6.2 (mélange ou condition).** Soit $q(z_0,y,m)$ la loi jointe du latent, du texte et de la préparation, et $z_t=\sqrt{\bar\alpha_t}\,z_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$, avec $t\ge1$ et $\varepsilon\sim\mathcal N(0,I)$ indépendant de $(z_0,y,m)$.
+
+(i) Un réseau optimal qui ne reçoit pas $m$ estime le score des versions bruitées du mélange
+
+$$q(z_0\mid y)=\int q(z_0\mid y,m)\,q(m\mid y)\,dm$$
+
+(ii) Un réseau optimal qui reçoit $m$ estime celui des versions bruitées de $q(z_0\mid y,m)$.
+:::
+
+::: {.preuve #preuve-melange titre="Démonstration de la proposition 6.2" idee="L'optimum des moindres carrés est l'espérance de $\varepsilon$ sachant les entrées du réseau : ajouter une entrée change la loi dont on estime le score."}
+Soit $e$ les entrées du réseau autres que $z_t$ et $t$ : $e=y$ dans le cas (i), $e=(y,m)$ dans le cas (ii). On note $q_t(z\mid e)$ la densité de $z_t$ sachant $e$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\varepsilon^\star(z,t,e)$ | $=\mathbb E[\varepsilon\mid z_t=z,\,e]$ | [proposition 1.11](debruiter.html#esperance-conditionnelle), à $e$ fixé |
+| | $=-\sqrt{1-\bar\alpha_t}\;\nabla_z\log q_t(z\mid e)$ | [formule de Tweedie](echantillonner.html#tweedie), à $e$ fixé |
+:::
+
+La formule de Tweedie s'applique, car $\varepsilon$ est indépendant de $(z_0,e)$ : sachant $e$, $z_t$ est la version bruitée d'un latent de loi $q(z_0\mid e)$. Dans le cas (i), la formule des probabilités totales donne $q(z_0\mid y)=\int q(z_0\mid y,m)\,q(m\mid y)\,dm$.
+:::
+
+Sans $m$, le modèle génère donc des images floues ou coupées à la fréquence où elles figurent dans les données. Avec $m$, ces défauts sont attribués à certaines valeurs de la condition, et l'on fixe à la génération celles que l'on veut. Une image dont la taille d'origine est égale à la taille visée n'est ni agrandie ni recadrée, et son coin est $(0,0)$ : ce sont ces valeurs que l'on demande.
+
+Sur ImageNet en 512×512, la [FID](debruiter.html#fid) est de 43,8 quand on n'entraîne que sur les images assez grandes, de 39,8 avec toutes les images, et de 36,5 si l'on donne aussi leur taille d'origine en condition.
+
+{{< schema sdxl-cond "En haut, le contexte lu par la cross-attention. En bas, le vecteur global : texte poolé et six nombres, ajoutés à l'embedding du timestep." >}}
+
+Les six vecteurs de dimension 256 sont concaténés au vecteur poolé : 1280 + 6×256 = 2816 valeurs. Un MLP les projette en dimension 1280, celle de l'embedding du timestep.
+
+{{< code stable_diffusion/sdxl/sdxl.py 36-44 >}}
+
+La taille visée sert à la dernière phase de l'entraînement, où les images sont groupées par format, du portrait au paysage, à environ 1024² pixels chacune.
+
+::: {.aparte titre="Le code qui dégrade volontairement MNIST"}
+MNIST n'a ni petites images ni recadrages. L'entraînement en fabrique donc : il réduit puis agrandit l'image, ou décale la fenêtre, et enregistre l'opération dans les six nombres.
+
+{{< code stable_diffusion/sdxl/micro_conditioning.py 32-49 >}}
+:::
+
+::: {.aparte titre="Le reste de SDXL : le refiner, le VAE, et ce que mesure la FID"}
+- **Le refiner,** facultatif, est un second modèle, entraîné sur les 200 niveaux de bruit les plus faibles. Il rebruite légèrement le latent obtenu et le débruite, par [img2img](#img2img). Dans l'étude de l'article, la variante avec refiner est préférée dans 48,4 % des cas, SDXL seul dans 36,9 %, SD 1.5 dans 7,9 % et SD 2.1 dans 6,7 %.
+- **Le VAE est réentraîné** avec la même architecture, des batches de 256 images au lieu de 9 et une EMA des poids. Le PSNR de reconstruction passe de 23,4 à 24,7 dB.
+- **La FID ne suit pas les préférences.** Sur COCO, SDXL a une FID moins bonne que SD 1.5 et SD 2.1, alors que les évaluateurs le préfèrent nettement. Les auteurs en concluent que la FID, qui compare des [statistiques de features](debruiter.html#fid), ne suffit pas à juger un modèle texte-image.
+- **SD 2**, entre les deux, garde l'architecture de SD 1.5 avec OpenCLIP ViT‑H comme text encoder. Sa version 768×768 prédit [$v$](debruiter.html#cibles) au lieu de $\varepsilon$.
+:::
+
+::: retenir
+- **Trois réseaux** : le text encoder rend un contexte 77×768, le U‑Net débruite un latent 4×64×64, le VAE relie ce latent à l'image 3×512×512. Le U‑Net, évalué à chaque pas, représente 97 % du calcul.
+- **Entraînement** : encoder l'image, la mettre à l'échelle, la bruiter, prédire $\varepsilon$ par moindres carrés, avec la légende effacée une fois sur dix. Le VAE et le text encoder sont gelés.
+- **Deux conditions, deux entrées** : le timestep s'ajoute aux features des ResNet blocks, le texte est lu par la cross-attention des transformers.
+- **SDXL** : des transformers aux basses résolutions seulement, deux text encoders concaténés, et la taille d'origine et le cadrage donnés en condition.
+- **Micro-conditioning** : un défaut des données donné en condition n'est plus reproduit au hasard. On choisit à la génération la valeur sans défaut.
+:::
+
+::: suivant
+Stable Diffusion et SDXL génèrent une image en débruitant un latent avec un U‑Net. [La page suivante](flots.html) présente ce que leurs successeurs ont changé : la manière de relier le bruit à l'image, et le réseau, devenu un transformer qui traite ensemble le texte et l'image.
+:::
+
+## Sources
+
+- [Rombach et al., 2022](https://arxiv.org/abs/2112.10752) : latent diffusion. [Podell et al., 2023](https://arxiv.org/abs/2307.01952) : SDXL. Les préférences, les FID sur ImageNet et le PSNR du VAE viennent des figures 1 et 12 et des tableaux 2 et 3.
+- Le code officiel : [la configuration](https://github.com/CompVis/stable-diffusion/blob/main/configs/stable-diffusion/v1-inference.yaml), [le U‑Net](https://github.com/CompVis/stable-diffusion/blob/main/ldm/modules/diffusionmodules/openaimodel.py), [les transformers](https://github.com/CompVis/stable-diffusion/blob/main/ldm/modules/attention.py), et [la configuration de SDXL](https://github.com/Stability-AI/generative-models/blob/main/configs/inference/sd_xl_base.yaml). Les nombres de paramètres et de multiplications‑additions sont recalculés à partir de ces architectures.
+- [The Illustrated Stable Diffusion](https://jalammar.github.io/illustrated-stable-diffusion/), de Jay Alammar.
