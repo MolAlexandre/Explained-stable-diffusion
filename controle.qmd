@@ -1,0 +1,440 @@
+---
+title: "Le contrôle"
+description: "Un modèle conditionnel estime le score des images sachant une condition. La cross‑attention lui transmet un texte, la classifier‑free guidance renforce l'effet de la condition, et ControlNet ajoute une condition spatiale à un modèle gelé."
+page: controle
+racine: ""
+repo: [stable_diffusion/utils/attention.py, stable_diffusion/text2img/spatial_transformer.py, stable_diffusion/text2img/text_to_image.py, controlNet/controlnet.py, stable_diffusion/lora.py]
+papier: [{ nom: "Latent diffusion, 2021", url: "https://arxiv.org/abs/2112.10752" }, { nom: "Classifier‑free guidance, 2022", url: "https://arxiv.org/abs/2207.12598" }, { nom: "ControlNet, 2023", url: "https://arxiv.org/abs/2302.05543" }]
+---
+
+## Cross-attention {#attention-croisee n="10" grand="1"}
+
+{{< figure croisee "La case jaune est la position $i$ des features : sa requête $q_i$, comparée à la clé $k_j$ de chaque token, donne les poids $A_{ij}$. Ces poids sont illustratifs : ils ne viennent pas d'un réseau entraîné." >}}
+
+::: pourquoi
+- **Le problème.** Un prompt est une séquence de tokens, sans correspondance spatiale avec l'image. Résumé en un seul vecteur, il apporterait la même information à toutes les positions.
+- **L'idée.** Chaque position de l'image calcule une requête, et chaque token une clé et une valeur. La position reçoit la moyenne des valeurs, pondérée par la similarité entre sa requête et les clés.
+- **Ce qu'on y gagne.** Chaque région de l'image lit les tokens qui la concernent, quelle que soit la longueur du prompt. Le coût est faible : 4 % du calcul du U‑Net de Stable Diffusion 1.5.
+:::
+
+### Échantillonner une distribution conditionnelle {#debruiteur-conditionnel}
+
+Un modèle conditionnel échantillonne $q(x_0\mid c)$, la distribution des images qui vérifient une condition $c$ : une classe, un texte, une carte de contours. On donne pour cela $c$ au réseau des pages précédentes, et on l'entraîne avec la même perte sur des couples (image, condition) :
+
+$$\mathbb E_{t,(x_0,c),\varepsilon}\,\lVert\varepsilon-\varepsilon_\theta(x_t,t,c)\rVert^2$$
+
+où $x_t$ est l'état bruité, image ou latent. À $c$ fixée, l'optimum est $\mathbb E[\varepsilon\mid x_t,c]$ ([proposition 1.11](debruiter.html#esperance-conditionnelle)), c'est-à-dire le débruiteur optimal pour les données $q(x_0\mid c)$. Les samplers restent donc inchangés.
+
+**La condition compte surtout tant que le bruit est fort.** Quand $x_t$ est presque un bruit pur, la meilleure estimation de l'image est la moyenne de toutes les images ; avec la condition, c'est la moyenne de celles qui vérifient $c$. À faible bruit, $x_t$ détermine presque $x_0$, et les deux estimations se confondent.
+
+La forme de $c$ détermine sa représentation, et l'endroit où elle entre dans le réseau.
+
+{{< schema conditionner "Addition au time embedding, concaténation à l'entrée ou cross-attention, selon la forme de la condition. Dans le premier cas, la multiplication (×) met l'embedding de la classe à zéro quand on veut une prédiction sans condition." >}}
+
+1. **Un vecteur global**, comme une classe : son embedding a la dimension de $t_{emb}$ et s'y ajoute. Il atteint ainsi tous les ResNet blocks, et module toutes les positions de la même façon.
+2. **Une carte alignée avec l'image**, comme un masque ou des contours : ramenée à la résolution de $x_t$ et réduite à quelques canaux par une convolution 1×1, elle est concaténée à $x_t$. Chaque position reçoit directement la condition qui la concerne, sans avoir à la chercher par attention. Seule la première convolution du U‑Net change de nombre de canaux d'entrée.
+3. **Une séquence**, comme un texte : elle n'a ni longueur fixe, ni position dans l'image, et ne peut être ni ajoutée ni concaténée. Réduite à un vecteur moyen, elle donne des images nettement moins fidèles au texte ([Saharia et al., 2022](https://arxiv.org/abs/2205.11487)). On utilise donc la cross-attention.
+
+::: {.aparte titre="Le code des deux premiers cas, et la représentation d'une condition absente"}
+**La classe.** `context_mask` met son vecteur à zéro quand on veut une prédiction sans condition.
+
+{{< code stable_diffusion/conditional/u_net_cond.py 94-101 >}}
+
+**L'image.** La convolution 1×1 est sans biais : une carte de zéros donne exactement zéro, donc une condition absente.
+
+{{< code stable_diffusion/conditional/u_net_cond.py 105-108 >}}
+:::
+
+::: {.aparte titre="Un cas de condition alignée : l'inpainting, sans réentraînement puis avec"}
+L'inpainting complète une région d'une image. Sans réentraîner le modèle, on remplace à chaque pas la région connue par l'image d'origine, bruitée au niveau courant. Le masque $m$ vaut 1 dans la région à remplir :
+
+$$z_{t-1}=m\odot z_{t-1}^{\text{modèle}}+(1-m)\odot z_{t-1}^{\text{connu}}$$
+
+{{< schema inpaint "À chaque pas, le modèle prédit un état pour toute l'image, puis la région connue est remplacée par l'image d'origine, bruitée au même niveau." >}}
+
+{{< code stable_diffusion/text2img/text_to_image.py 93-99 >}}
+
+Le raccord entre les deux régions est souvent imparfait. La région connue est bruitée sans tenir compte de ce qui est généré à côté : chaque remplacement défait donc une partie de l'accord obtenu au pas précédent. [RePaint](https://arxiv.org/abs/2201.09865) l'améliore en répétant plusieurs fois les mêmes timesteps, au prix d'autant d'évaluations. Un modèle entraîné pour cette tâche reçoit la région connue en entrée : on concatène au latent bruité celui de l'image masquée et le masque, soit 4 + 4 + 1 = 9 canaux pour Stable Diffusion.
+:::
+
+### Q vient de l'image, K et V du texte {#qkv}
+
+Un *text encoder* gelé transforme le prompt en $L$ vecteurs de dimension $E$, un par token. À une résolution donnée du U‑Net, les features sont $HW$ vecteurs de dimension $C$, un par position.
+
+:::: {.definition #formule-attention}
+**Définition 5.1 (cross-attention).** Soit $h\in\mathbb R^{HW\times C}$ les features de l'image et $c\in\mathbb R^{L\times E}$ celles du texte. Soit $W_Q\in\mathbb R^{C\times d}$ et $W_K,W_V\in\mathbb R^{E\times d}$ trois matrices apprises. On pose $Q=h\,W_Q$, $K=c\,W_K$ et $V=c\,W_V$. La cross-attention de $h$ vers $c$ est
+
+::: cle
+$$A\,V\in\mathbb R^{HW\times d},\qquad A=\mathrm{softmax}\Big(\frac{QK^\top}{\sqrt d}\Big)\in\mathbb R^{HW\times L}$$
+:::
+
+où le softmax s'applique à chaque ligne.
+::::
+
+La formule se lit ligne par ligne. En notant $q_i$, $k_j$ et $v_j$ les lignes de $Q$, $K$ et $V$, la position $i$ reçoit $\sum_jA_{ij}\,v_j$. Les poids $A_{ij}$ sont positifs et de somme 1 : c'est donc une moyenne des valeurs, dominée par les tokens dont la clé est la plus alignée avec $q_i$. Une dernière matrice la ramène à $C$ canaux, et le résultat s'ajoute à $h$. Il faut donc une sortie par position, c'est-à-dire des requêtes issues de l'image. Avec $c=h$, on retrouve la [self-attention](reseau.html#self-attention). Dans un modèle entraîné, les poids d'un token dessinent la région de l'objet qu'il nomme ([Hertz et al., 2022](https://arxiv.org/abs/2208.01626)).
+
+**Le coût est linéaire en nombre de positions.** Dans le premier étage du U‑Net de SD 1.5, $HW=4096$ et $C=320$, répartis en 8 têtes de dimension $d=40$ ; le prompt a $L=77$ tokens de dimension $E=768$. Par tête, $A$ a 4096×77 coefficients, contre 4096×4096 pour une self-attention. De plus, $K$ et $V$ ne dépendent ni de $t$ ni de $x_t$ : on peut les calculer une seule fois par génération.
+
+{{< code stable_diffusion/utils/attention.py 26-33 >}}
+
+### Pourquoi diviser par $\sqrt d$ {#racine-de-d}
+
+On divise $QK^\top$ par $\sqrt d$ pour que la variance de ses coefficients reste voisine de 1, quelle que soit la dimension $d$.
+
+::: {.proposition #variance-produit}
+**Proposition 5.2 (variance du produit scalaire).** Soit $q,k\in\mathbb R^d$ deux vecteurs indépendants, à composantes indépendantes, centrées et de variance 1. Alors $q\cdot k$ est centré, et $\mathrm{Var}(q\cdot k)=d$.
+:::
+
+::: {.preuve #preuve-variance-produit titre="Démonstration de la proposition 5.2" idee="Le produit scalaire est une somme de $d$ termes indépendants, chacun centré et de variance 1."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E[q_ik_i]$ | $=\mathbb E[q_i]\,\mathbb E[k_i]=0$ | $q_i$ et $k_i$ sont indépendants et centrés |
+| $\mathrm{Var}(q_ik_i)$ | $=\mathbb E[q_i^2]\,\mathbb E[k_i^2]=1$ | variances égales à 1 |
+| $\mathrm{Var}(q\cdot k)$ | $=\sum_{i=1}^d\mathrm{Var}(q_ik_i)=d$ | les $d$ termes sont indépendants |
+:::
+:::
+
+Sans la division, l'écart-type des produits scalaires est donc $\sqrt d$, et le softmax se rapproche d'un argmax quand $d$ augmente. Avec $d=40$ et 77 clés tirées au hasard, comme à l'initialisation, le plus grand poids vaut en moyenne 0,73, contre 0,10 après division. Or la dérivée du softmax, $\mathrm{diag}(p)-pp^\top$, tend vers zéro quand $p$ se concentre sur un token : plus $d$ serait grand, plus nombreuses seraient les positions qui ne reçoivent presque aucun gradient.
+
+### Le bloc transformer du U‑Net de Stable Diffusion
+
+{{< schema spatialtr "Il est placé après un ResNet block. Les features $C\times H\times W$ sont dépliées en $HW$ tokens, traitées, puis remises en forme." >}}
+
+La **self-attention** relie les positions de l'image entre elles, la **cross-attention** y ajoute l'information du texte, et le **MLP** transforme chaque position séparément. La projection de sortie est [initialisée à zéro](reseau.html#init-zero) : au départ, le bloc est l'identité.
+
+::: {.aparte titre="Le code du bloc, et le passage d'une carte de features à une séquence"}
+{{< code stable_diffusion/text2img/spatial_transformer.py 30-34 >}}
+
+{{< code stable_diffusion/text2img/spatial_transformer.py 49-56 >}}
+:::
+
+### Ce que CLIP apporte {#ce-que-clip-apporte}
+
+La condition ne contient que ce que le text encoder représente. Celui de SD 1.x est le transformer de texte de CLIP ViT‑L, qui rend toujours 77 tokens de dimension 768 : un prompt plus court est complété, un prompt plus long est tronqué. CLIP est entraîné par une perte contrastive : dans un batch de $N$ couples (image, légende), il augmente la similarité des $N$ bons couples et réduit celle des $N^2-N$ autres. Ses embeddings de texte codent donc le contenu visuel que décrivent les mots. Un modèle de langue, entraîné sur des textes seuls, réussit moins bien les tests qui portent sur l'apparence des choses ([Alper et al., 2023](https://arxiv.org/abs/2303.12513)).
+
+**Cette perte n'oblige pas à coder la syntaxe.** Distinguer une légende parmi d'autres demande rarement l'ordre des mots, et les modèles de ce type se comportent souvent comme des [sacs de mots](https://arxiv.org/abs/2210.01936). Les relations entre objets et l'attribution des propriétés sont mal représentées : « un cube rouge sur une sphère bleue » peut donner un cube bleu. C'est pourquoi les modèles récents ajoutent à CLIP [un encodeur issu d'un modèle de langue](flots.html#t5).
+
+La cross-attention donne accès au texte, sans garantir que les images générées le suivent fidèlement : c'est le rôle de la guidance.
+
+## Classifier-free guidance {#guidage n="11" grand="1"}
+
+{{< figure extrapoler "Un même état bruité $x_t$, en jaune, et deux prédictions du même réseau : sans la condition, $\varepsilon_\varnothing$, et avec, $\varepsilon_c$. Le CFG prolonge l'écart de la première à la seconde, ici jusqu'à $w=3$. Les vecteurs sont à l'échelle : données en deux dimensions, débruiteur exact, rapport signal sur bruit de 1, état divisé par $\sqrt{\bar\alpha_t}$." >}}
+
+::: pourquoi
+- **Le problème.** Les échantillons de la distribution conditionnelle apprise sont variés, mais souvent peu fidèles au prompt. Le réseau reçoit pourtant le prompt : il faut un moyen d'en renforcer l'influence.
+- **L'idée.** Entraîner un seul réseau avec et sans la condition. À la génération, extrapoler l'écart entre ses deux prédictions : $\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)$, avec $w>1$.
+- **Ce qu'on y gagne.** Un paramètre, $w$, règle le compromis entre fidélité et diversité, sans classifieur auxiliaire. Le prix est une seconde évaluation du réseau à chaque pas et, pour $w$ grand, des couleurs saturées.
+:::
+
+### Renforcer la condition {#renforcer}
+
+Même exact, un modèle conditionnel ne lie le texte à l'image qu'autant que les données le font, et les légendes du web décrivent souvent leur image de façon incomplète ([Esser et al., 2024](https://arxiv.org/abs/2403.03206)). On renforce donc la condition, en multipliant par $w>1$ le terme du [score](echantillonner.html#score) qui en dépend. On note $q_t(x)$ la densité de $x_t$, $q_t(x\mid c)$ celle de $x_t$ quand $x_0$ est tirée de $q(x_0\mid c)$, et $q_t(c\mid x)$ la loi de $c$ sachant $x_t=x$, qui est un classifieur d'images bruitées. La formule de Bayes, $q_t(x\mid c)\propto q_t(x)\,q_t(c\mid x)$, sépare le score conditionnel en deux termes : le premier mène vers les images plausibles, le second vers celles que le classifieur attribue à $c$. On pondère le second :
+
+$$\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)$$
+
+C'est le score de la densité $q_t(x)\,q_t(c\mid x)^w$, à normalisation près. À $w=7{,}5$, une image à laquelle le classifieur donne une chance sur deux y est ainsi défavorisée d'un facteur $2^{7,5}\approx180$, par rapport à une image qu'il reconnaît avec certitude.
+
+Le débruiteur sans condition donne le premier terme. La [classifier guidance](https://arxiv.org/abs/2105.05233) calcule le second avec un classifieur auxiliaire, qu'il faut entraîner sur des images bruitées à tous les niveaux. De plus, suivre son gradient peut augmenter $q_t(c\mid x)$ par des modifications imperceptibles, comme dans une attaque adverse.
+
+### Le classifieur implicite {#classifieur-implicite}
+
+Le gradient manquant se déduit de deux prédictions du modèle de diffusion, sans aucun classifieur.
+
+:::: {.proposition #prop-classifieur}
+**Proposition 5.3 (classifieur implicite).** Soit $\varepsilon_\varnothing(x)=\mathbb E[\varepsilon\mid x_t=x]$ et $\varepsilon_c(x)=\mathbb E[\varepsilon\mid x_t=x,\,c]$ les prédictions optimales au timestep $t$, sans et avec la condition.
+
+(i) Alors $\ \varepsilon_\varnothing-\varepsilon_c=\sqrt{1-\bar\alpha_t}\;\nabla\log q_t(c\mid x)$.
+
+(ii) Pour tout $w$, le score $\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)$ est égal à $-\tilde\varepsilon/\sqrt{1-\bar\alpha_t}$, avec
+
+::: cle
+$$\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)$$
+:::
+::::
+
+::: {.preuve .ouverte #preuve-classifieur titre="Démonstration de la proposition 5.3" idee="La formule de Bayes écrit le gradient du classifieur comme une différence de deux scores, et chaque score est un bruit prédit, à un facteur près."}
+La [formule de Tweedie](echantillonner.html#tweedie), appliquée aux données $q(x_0)$ puis aux données $q(x_0\mid c)$, donne
+
+$$\nabla\log q_t(x)=-\frac{\varepsilon_\varnothing}{\sqrt{1-\bar\alpha_t}},\qquad\nabla\log q_t(x\mid c)=-\frac{\varepsilon_c}{\sqrt{1-\bar\alpha_t}}$$
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\log q_t(c\mid x)$ | $=\log q_t(x\mid c)-\log q_t(x)+\log q(c)$ | formule de Bayes |
+| $\nabla\log q_t(c\mid x)$ | $=\nabla\log q_t(x\mid c)-\nabla\log q_t(x)$ | $q(c)$ ne dépend pas de $x$ |
+| | $=\dfrac{\varepsilon_\varnothing-\varepsilon_c}{\sqrt{1-\bar\alpha_t}}$ | Tweedie : c'est (i) |
+| $\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)$ | $=-\dfrac{\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)}{\sqrt{1-\bar\alpha_t}}$ | on reporte : c'est (ii) |
+:::
+:::
+
+Il suffit donc de remplacer $\varepsilon_\theta$ par $\tilde\varepsilon$ dans le sampler. La *guidance scale* $w$ règle l'influence de la condition : elle est ignorée à $w=0$, on retrouve le modèle conditionnel à $w=1$, et l'on extrapole au-delà pour $w>1$. Stable Diffusion utilise couramment $w=7{,}5$.
+
+### L'entraînement et l'échantillonnage {#cfg-algorithme}
+
+Un seul réseau apprend les deux prédictions. À l'entraînement, on remplace $c$ par une condition vide $\varnothing$ avec une probabilité de 0,1 : la phrase vide pour un texte, un vecteur nul pour une classe. Comme $\varnothing$ accompagne alors des images quelconques, l'optimum est $\varepsilon_\varnothing$ quand l'entrée est $\varnothing$, et $\varepsilon_c$ quand elle est $c$. Une faible proportion suffit, car la prédiction sans condition ne demande qu'une petite part de la capacité du réseau : sur ImageNet, 0,1 et 0,2 se valent, et 0,5 donne de moins bons résultats. À la génération, on duplique l'état pour calculer les deux prédictions en un seul batch.
+
+{{< schema cfg "L'état, ici un latent $z_t$, est dupliqué. Le même réseau est évalué avec la condition et sans elle, puis les deux prédictions sont combinées." >}}
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 8 : échantillonnage guidé**
+
+1. $x_{\tau_S}\sim\mathcal N(0,I)$
+2. **pour** $t=\tau_S,\dots,\tau_1$ **faire**
+3. [$\varepsilon_c=\varepsilon_\theta(x_t,t,c)$]{.dans}
+4. [$\varepsilon_\varnothing=\varepsilon_\theta(x_t,t,\varnothing)$]{.dans}
+5. [$\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)$]{.dans}
+6. [$x_r$ : une transition du sampler, avec $\tilde\varepsilon$]{.dans}
+7. **fin pour**
+8. **renvoyer** $x_0$
+:::
+::::
+:::: {}
+Les timesteps $\tau_1<\dots<\tau_S$ et la transition de $t$ au timestep suivant $r$ sont ceux du sampler choisi, par exemple [DDIM](echantillonner.html#sauter).
+
+{{< code stable_diffusion/text2img/text_to_image.py 77-82 >}}
+::::
+:::::
+
+### L'effet de $w$ : fidélité contre diversité
+
+{{< figure guidage "Les deux classes de la figure précédente, avec un débruiteur exact. Chaque trait relie un point généré à $w=1$ au même point guidé. À $w=10$, 14 % sortent de la zone des vraies données." >}}
+
+Augmenter $w$ éloigne les échantillons des régions où la condition est ambiguë, et réduit leur variété. Ho et Salimans le mesurent sur ImageNet 64×64. La [FID](debruiter.html#fid) mesure l'écart à la distribution des données ; l'Inception score augmente quand un classifieur reconnaît nettement une classe dans chaque image :
+
+::: tableau
+| $w$ | 1 | 1,1 | 1,5 | 2 | 5 |
+|:--|--:|--:|--:|--:|--:|
+| FID ↓ | 1,80 | **1,55** | 5,74 | 12,6 | 26,2 |
+| Inception score ↑ | 53,7 | 66,1 | 119 | 170 | **260** |
+:::
+
+La FID est minimale pour une guidance très faible, puis se dégrade, alors que l'Inception score augmente toujours. Pour le texte, on accepte cette perte de diversité en échange du suivi du prompt. Quand $w$ est très grand, l'extrapolation porte l'image estimée hors de l'intervalle des pixels, et les couleurs saturent ([Saharia et al., 2022](https://arxiv.org/abs/2205.11487)).
+
+**Une faible guidance corrige aussi les erreurs du réseau.** Avec des prédictions exactes, la FID serait minimale à $w=1$, où l'on échantillonne $q(x_0\mid c)$. Or elle l'est à 1,1, car un réseau de capacité limitée étale la distribution qu'il apprend, et génère des images improbables. La prédiction sans condition, plus difficile et moins entraînée, l'étale davantage encore : s'en éloigner ramène vers les régions denses ([Karras et al., 2024](https://arxiv.org/abs/2406.02507)).
+
+### Le negative prompt {#negative-prompt}
+
+Exclure un contenu dans le prompt échoue souvent, car CLIP [représente mal la négation](https://arxiv.org/abs/2501.09425) : « sans lunettes » contient « lunettes ». Le CFG offre un autre moyen. Il éloigne la prédiction de $\varepsilon_\varnothing$, que l'on remplace par la prédiction $\varepsilon_{neg}$ obtenue avec un texte qui décrit ce que l'on veut éviter :
+
+::: cle
+$$\tilde\varepsilon=\varepsilon_{neg}+w\,(\varepsilon_c-\varepsilon_{neg})$$
+:::
+
+À chaque timestep, c'est le score d'une densité proportionnelle à $q_t(x\mid c)^{w}\big/q_t(x\mid neg)^{w-1}$, élevée pour les images probables sachant le prompt et peu probables sachant le negative prompt. Le coût est inchangé, puisque la seconde évaluation avait déjà lieu.
+
+{{< code stable_diffusion/text2img/text_to_image.py 88-91 >}}
+
+### Le CFG n'échantillonne pas la distribution guidée {#distribution-guidee}
+
+Les images guidées ne suivent pas la distribution proportionnelle à $q(x_0)\,q(c\mid x_0)^w$, contrairement à ce qu'on lit souvent. Le score guidé est pourtant, à chaque timestep, celui d'une densité de cette forme.
+
+::: {.proposition #prop-guidee}
+**Proposition 5.4 (distribution guidée).** Soit $w>1$ et $\tilde q_t(x)\propto q_t(x)\,q_t(c\mid x)^{w}$, que l'on suppose intégrable.
+
+(i) À chaque timestep, le score guidé de la proposition 5.3 est celui de $\tilde q_t$.
+
+(ii) En général, $\tilde q_t$ n'est pas la marginale au timestep $t$ du forward process issu de $\tilde q_0$. Même avec des prédictions exactes et des pas infiniment petits, le sampler guidé n'échantillonne pas $\tilde q_0$.
+:::
+
+::: {.preuve #preuve-guidee titre="Démonstration de la proposition 5.4" idee="Le point (i) se lit sur le logarithme. Pour (ii), un exemple gaussien suffit : toutes les variances s'y calculent."}
+**1. Le point (i).** $\nabla\log\tilde q_t(x)=\nabla\log q_t(x)+w\,\nabla\log q_t(c\mid x)$, car la constante de normalisation ne dépend pas de $x$. Par la formule de Bayes, on a aussi $\tilde q_t(x)\propto q_t(x)^{1-w}\,q_t(x\mid c)^{w}$.
+
+**2. Les $\tilde q_t$ ne sont pas des marginales.** À normalisation près, le forward process issu de $\tilde q_0$ a pour densité, au timestep $t$,
+
+$$\begin{aligned}&\int q(x\mid x_0)\,q(x_0)\,q(c\mid x_0)^w\,dx_0\\&\quad=q_t(x)\;\mathbb E\big[q(c\mid x_0)^w\mid x_t=x\big]\end{aligned}$$
+
+car $q(x\mid x_0)\,q(x_0)=q_t(x)\,q(x_0\mid x_t=x)$. Or $q_t(c\mid x)=\mathbb E[q(c\mid x_0)\mid x_t=x]$, et $\tilde q_t$ élève cette espérance à la puissance $w$. Un exemple montre que les deux densités diffèrent. Prenons $q(x_0)=\mathcal N(0,1)$, $q(x_0\mid c)=\mathcal N(m,\tfrac14)$ et $w=2$. Un produit de puissances de gaussiennes est gaussien, et sa précision, l'inverse de la variance, est la somme des précisions multipliées par les exposants.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| précision de $\tilde q_0$ | $=(1-2)\times1+2\times4=7$ | variances $1$ et $\tfrac14$ |
+| variances à $\bar\alpha_t=\tfrac12$ | $=1$ et $\tfrac12\cdot\tfrac14+\tfrac12=\tfrac58$ | $\bar\alpha_t\,\mathrm{Var}(x_0)+1-\bar\alpha_t$ |
+| variance de $\tilde q_t$ | $=1/\big(-1+2\cdot\tfrac85\big)=\tfrac5{11}\approx0{,}45$ | même formule, au timestep $t$ |
+| variance de $\tilde q_0$ bruitée | $=\tfrac12\cdot\tfrac17+\tfrac12=\tfrac47\approx0{,}57$ | ce que donnerait le forward process |
+:::
+
+**3. Ce que produit DDIM.** Avec $\bar x=x/\sqrt{\bar\alpha_t}$ et $\nu=\sqrt{(1-\bar\alpha_t)/\bar\alpha_t}$, DDIM guidé suit l'[équation](echantillonner.html#prop-euler) $d\bar x/d\nu=\tilde\varepsilon$. Pour des données gaussiennes de moyenne $\mu$ et de variance $v$, le bruit prédit est $\nu\,(\bar x-\mu)/(v+\nu^2)$. L'équation est donc affine, et l'écart $\delta$ entre deux trajectoires vérifie
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\dfrac{d\log\delta}{d\nu}$ | $=-\dfrac{\nu}{1+\nu^2}+\dfrac{2\,\nu}{\frac14+\nu^2}$ | $\tilde\varepsilon=(1-w)\,\varepsilon_\varnothing+w\,\varepsilon_c$, les moyennes s'éliminent |
+| $\delta(\nu)$ | $=C\;\dfrac{\frac14+\nu^2}{\sqrt{1+\nu^2}}$ | on intègre |
+| $\delta(\nu)$ | $\sim C\,\nu$ quand $\nu\to\infty$ | au départ, $\bar x$ est un bruit d'écart-type $\nu$ |
+| $\delta(0)$ | $=\tfrac14\,C$ | l'écart-type final est donc $\tfrac14$ |
+:::
+
+La variance obtenue est $\tfrac1{16}\approx0{,}06$, alors que celle de $\tilde q_0$ est $\tfrac17\approx0{,}14$.
+
+**4. Ce que produit DDPM.** Avec $u=\nu^2$, et à la moyenne près, la [reverse SDE](echantillonner.html#prop-retours) guidée s'écrit $d\bar x=\kappa(u)\,\bar x\,du+d\bar w$, où $\kappa(u)=-\frac1{1+u}+\frac2{1/4+u}$ : quand $u$ diminue de $h$, le bruit ajoute une variance $h$. La variance $\mathcal V$ de $\bar x$ vérifie donc $\mathcal V'=2\,\kappa\,\mathcal V-1$. La solution issue du bruit pur donne $\mathcal V(0)=\frac1{4^4}\displaystyle\int_0^\infty\frac{(1+u)^2}{(\frac14+u)^4}\,du=\frac{28}{256}=\frac7{64}\approx0{,}11$.
+:::
+
+**Une puissance et une moyenne ne s'échangent pas.** Un état bruité est compatible avec plusieurs images $x_0$, et la probabilité de $c$ y est une moyenne sur ces images : $q_t(c\mid x)=\mathbb E[q(c\mid x_0)\mid x_t=x]$. Le CFG élève cette moyenne à la puissance $w$, alors que bruiter $\tilde q_0$ donnerait la moyenne des puissances, $\mathbb E[q(c\mid x_0)^w\mid x_t=x]$. Les deux se rejoignent quand le bruit disparaît, puisque $x_t$ détermine alors $x_0$, mais diffèrent en général avant.
+
+Dans l'exemple gaussien de la démonstration, la variance est de 0,06 avec DDIM guidé et de 0,11 avec DDPM guidé, au lieu de 0,14 pour $\tilde q_0$ : les échantillons sont trop concentrés, et les deux samplers n'ont pas la même distribution. Le CFG est donc une heuristique efficace, sans garantie sur la distribution obtenue.
+
+::: {.aparte titre="Trois corrections du CFG, et une limite de plus"}
+- **Ne guider que dans un [intervalle de niveaux de bruit](https://arxiv.org/abs/2404.07724).** La guidance nuit à la diversité à fort bruit, et n'apporte presque rien à faible bruit. La FID passe ainsi de 1,81 à 1,40 sur ImageNet 512×512.
+- **Remplacer la prédiction sans condition** par celle d'une [version affaiblie du modèle](https://arxiv.org/abs/2406.02507), qui reçoit la même condition. On corrige alors les erreurs du réseau sans réduire la diversité.
+- **Réduire la composante de la correction** qui [sature les couleurs](https://arxiv.org/abs/2410.02416).
+
+Même le point (i) de la proposition 5.4 suppose des prédictions exactes. La sortie d'un réseau n'est pas contrainte d'être un gradient : $\tilde\varepsilon$ n'est en général le score d'aucune densité.
+:::
+
+Le CFG renforce une condition que le modèle a apprise. En ajouter une nouvelle par [concaténation](#debruiteur-conditionnel), comme une carte de contours, change l'entrée du réseau et demande de le réentraîner. On veut au contraire partir d'un modèle texte-image déjà entraîné, sans le dégrader.
+
+## ControlNet {#controlnet n="12" grand="1"}
+
+{{< figure greffe "ControlNet, réduit à un seul bloc. Le bloc hachuré garde ses poids gelés $\Theta$ ; sa copie, de poids $\Theta_c$, reçoit aussi la condition $c$, ici des contours. Une fois entraînées, les zero convolutions $Z_1$ et $Z_2$ laissent passer la condition, et l'image générée suit les contours." >}}
+
+::: pourquoi
+- **Le problème.** Un texte décrit mal une géométrie : contours, pose, profondeur. Affiner tout le modèle sur un petit jeu de paires (condition, image) l'expose au surapprentissage et efface une partie de ce qu'il a appris.
+- **L'idée.** Geler le modèle et entraîner une copie de son encodeur et de son bottleneck, qui reçoit la condition. Ses sorties s'ajoutent à celles du modèle gelé à travers des zero convolutions, initialisées à zéro.
+- **Ce qu'on y gagne.** Au départ, le réseau complet est exactement le modèle d'origine : l'entraînement ne commence pas par le dégrader. Le prix est un second encodeur, évalué à chaque pas.
+:::
+
+### Geler le modèle, copier son encodeur et son bottleneck
+
+ControlNet gèle les poids $\Theta$ d'un modèle texte-image et entraîne une copie de ses blocs, de poids $\Theta_c$, qui reçoit une condition spatiale $c$, par exemple la carte des contours d'une image. Pour un bloc $F$ d'entrée $x$, la nouvelle sortie est
+
+::: cle
+$$y_c=F(x;\Theta)+Z_2\Big(F\big(x+Z_1(c);\ \Theta_c\big)\Big)$$
+:::
+
+où $Z_1$ et $Z_2$ sont des **zero convolutions** : des convolutions 1×1 dont les poids et le biais sont initialisés à zéro.
+
+{{< schema controlnet "En haut, le U‑Net gelé de mon repo, 7,68 millions de paramètres. En bas, la branche entraînée, 5,92 millions, dont 5,34 pour la copie de l'encodeur et du bottleneck." >}}
+
+**Dans le U‑Net complet, la condition n'entre qu'une fois.** Un petit réseau convolutif, l'encodeur de condition, entraîné avec la copie, la réduit à la résolution du latent, et $Z_1$ l'ajoute après la première convolution de la copie. La copie reçoit aussi $t$ et, dans Stable Diffusion, le texte. Ses sorties ne s'ajoutent qu'aux skip connections et au bottleneck : l'encodeur gelé calcule donc les mêmes features qu'avant.
+
+Trois choix définissent cette architecture.
+
+- **Le modèle est gelé**, car l'affiner sur peu d'exemples le dégraderait : les plus grands jeux de données annotés pour une condition, comme la pose, comptent environ cent mille images, contre cinq milliards pour LAION‑5B, d'où viennent celles de Stable Diffusion.
+- **La branche est une copie**, car interpréter une condition demande un réseau profond, et l'encodeur extrait déjà des features d'images bruitées. Avec une simple convolution par bloc, la condition n'est plus suivie quand le texte est absent.
+- **Le décodeur n'est pas copié**, car il reçoit la condition par les skip connections, à toutes les résolutions. Dans Stable Diffusion, la copie a 13 sorties : une par skip connection, et une pour le bottleneck.
+
+### Les zero convolutions {#zero-convolutions}
+
+À l'initialisation, $Z_1(c)=0$ et $Z_2(\cdot)=0$, donc $y_c=F(x;\Theta)$. Des poids aléatoires ajouteraient au contraire du bruit aux features du modèle gelé, et les premiers gradients, qui serviraient à le compenser, dégraderaient les poids préentraînés de la copie. Une couche nulle ne transmet aucun gradient à son entrée, mais ce blocage ne dure qu'un pas.
+
+::: {.proposition #prop-zero}
+**Proposition 5.5 (l'apprentissage d'une zero convolution).** Soit $y=y_0+Wh+b$ la sortie en une position, où $y_0$ vient du modèle gelé et $h\ne0$ de la copie. On part de $W=0$ et $b=0$, et l'on minimise une perte $\mathcal L$ par descente de gradient, avec un taux d'apprentissage $\eta>0$. On note $g$ et $g'$ les gradients $\partial\mathcal L/\partial y$ aux deux premiers pas, avec $g\ne0$.
+
+(i) Au premier pas, $W$ et $b$ reçoivent un gradient non nul, et la copie un gradient nul.
+
+(ii) Au deuxième pas, la copie reçoit le gradient $-\eta\,(g^\top g')\,h$, non nul dès que $g^\top g'\ne0$.
+:::
+
+::: {.preuve .ouverte #preuve-zero titre="Démonstration de la proposition 5.5" idee="Le gradient d'une couche linéaire par rapport à ses poids dépend de son entrée, pas de ses poids. Seul le gradient transmis à l'entrée est multiplié par $W$."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\partial\mathcal L/\partial W$ | $=g\,h^\top\ne0$ | dépend de l'entrée $h$, pas de $W$ |
+| $\partial\mathcal L/\partial b$ | $=g\ne0$ | de même |
+| $\partial\mathcal L/\partial h$ | $=W^\top g=0$ | la copie ne reçoit rien : c'est (i) |
+| $W$ après un pas | $=-\eta\,g\,h^\top$ | descente de gradient depuis $W=0$ |
+| $\partial\mathcal L/\partial h$ au pas 2 | $=W^\top g'=-\eta\,(g^\top g')\,h$ | $W^\top=-\eta\,h\,g^\top$ : c'est (ii) |
+:::
+:::
+
+L'hypothèse $h\ne0$ est vérifiée, car la copie reçoit $x$ même quand $Z_1(c)=0$. La condition entre donc dans le calcul par étapes : $Z_2$ apprend au premier pas, la copie et $Z_1$ au deuxième, et l'encodeur de condition, placé avant $Z_1$, au troisième.
+
+### L'entraînement et la génération
+
+La perte est celle de la diffusion, sur des triplets (image, texte, condition). La condition se calcule automatiquement à partir de l'image, par exemple par un filtre de Canny.
+
+- **Le texte est effacé dans 50 % des exemples**, pour que la copie apprenne à interpréter la condition sans lui.
+- **La convergence est soudaine.** Les images restent bonnes pendant tout l'entraînement, mais ignorent la condition pendant des milliers d'itérations, puis la suivent brusquement, en général avant la 10 000ᵉ.
+- **Le coût reste modéré**, car l'encodeur gelé ne demande pas de gradient : une itération prend 34 % de temps et 23 % de mémoire de plus que l'affinage du modèle seul.
+- **L'intensité est réglable à la génération.** Les sorties de la copie sont multipliées par `control_scale` : à 0, on retrouve le modèle de base.
+
+::: {.aparte titre="Les ablations de l'article, et le CFG avec un ControlNet"}
+::: tableau
+| Version | Résultat, à partir d'un même croquis |
+|:--|:--|
+| **Copie et zero convolutions** | suit le croquis, même sans texte |
+| Convolutions à initialisation gaussienne | la copie préentraînée est dégradée pendant l'entraînement ; le résultat rejoint celui de la ligne suivante |
+| Une seule convolution par bloc au lieu de la copie (*ControlNet‑lite*) | n'interprète pas le croquis si le texte est absent ou insuffisant |
+:::
+
+**Avec le CFG**, on peut donner la condition spatiale aux deux évaluations. La guidance n'amplifie alors que le texte ; sans prompt, elle n'a plus d'effet.
+:::
+
+::: {.aparte titre="Le code : copier, encoder la condition, injecter"}
+{{< code controlNet/controlnet.py 7-11 >}}
+
+**La copie.** `copy.deepcopy` d'un bloc gelé donne un bloc gelé : il faut rétablir `requires_grad`. Sans cette ligne, 90 % des paramètres de la branche n'apprennent pas, la perte baisse quand même un peu, et aucune erreur ne le signale. Un `detach()` sur une sortie de la copie aurait le même effet : seule sa zero convolution apprendrait.
+
+{{< code controlNet/controlnet.py 28-38 >}}
+
+**L'encodeur de condition.** `down_sample_factor` ajoute des convolutions de pas 2, pour passer des pixels au latent.
+
+{{< code controlNet/controlnet.py 40-62 >}}
+
+**L'injection.** Dans mon code, le bottleneck reçoit deux sorties, après l'attention et après le second ResNet block. L'implémentation officielle n'en injecte qu'une, après le bloc entier.
+
+{{< code controlNet/controlnet.py 94-101 >}}
+
+{{< code controlNet/controlnet.py 119-124 >}}
+:::
+
+### Personnaliser un modèle : LoRA et les méthodes voisines {#lora}
+
+ControlNet impose une géométrie, pas un sujet précis, comme un chat particulier qu'aucun texte ne décrit assez. Il faut pour cela adapter les poids du modèle à quelques images. **LoRA** (*low-rank adaptation*) gèle chaque matrice de poids $W\in\mathbb R^{m\times n}$ et apprend une correction de rang $r$ :
+
+::: cle
+$$W'=W+BA,\qquad B\in\mathbb R^{m\times r},\quad A\in\mathbb R^{r\times n},\quad r\ll\min(m,n)$$
+:::
+
+L'hypothèse est qu'une telle adaptation ne modifie $W$ que dans quelques directions. Pour une projection de 320 vers 320 et $r=8$, on apprend 5 120 paramètres au lieu de 102 400. $B$ est initialisée à zéro et $A$ aléatoirement : le modèle de départ est inchangé. Avec $G=\partial\mathcal L/\partial W'$, on a $\partial\mathcal L/\partial B=GA^\top$ et $\partial\mathcal L/\partial A=B^\top G$ : $B$ apprend au premier pas et $A$ au deuxième, alors que deux matrices nulles n'apprendraient jamais. Après l'entraînement, on ajoute $BA$ à $W$ : la génération ne coûte rien de plus. Dans le code, `scale` multiplie $BA$ et règle l'intensité de la correction.
+
+{{< code stable_diffusion/lora.py 10-19 >}}
+
+::: {.aparte titre="LoRA, Textual Inversion, DreamBooth et IP‑Adapter comparés"}
+::: tableau
+| Méthode | Ce qui est appris | Images | Paramètres appris, SD 1.5 | Usage |
+|:--|:--|:--|--:|:--|
+| [**Textual Inversion**](https://arxiv.org/abs/2208.01618) | l'embedding d'un nouveau mot | 3 à 5 | 768 | un style ou un concept ; les formes précises sont mal reproduites |
+| [**LoRA**](https://arxiv.org/abs/2106.09685) | une correction de rang $r$ des projections d'attention | quelques-unes pour un sujet, plus pour un style | 0,8 M ($r=4$) | le choix courant : un petit fichier, et plusieurs LoRA se combinent |
+| [**DreamBooth**](https://arxiv.org/abs/2208.12242) | tout le U‑Net, le sujet étant désigné par un mot rare | 3 à 5 | 860 M | la meilleure fidélité à un sujet |
+| [**IP‑Adapter**](https://arxiv.org/abs/2308.06721) | une cross-attention supplémentaire, vers une image | 1, à la génération | 22 M, une fois pour toutes | reprendre l'aspect d'une image sans entraînement |
+:::
+
+**DreamBooth.** Le modèle est affiné sur « une photo d'un [V] chien », où [V] est un mot rare. Sans précaution, le mot « chien » finit par désigner ce seul sujet. La *prior preservation* ajoute à la perte des images $x^{pr}$ de « un chien », générées par le modèle avant l'affinage :
+
+$$\begin{aligned}\mathcal L=&\ \mathbb E\,\lVert\varepsilon-\varepsilon_\theta(x_t,t,c_{[V]})\rVert^2\\&+\lambda\,\mathbb E\,\lVert\varepsilon'-\varepsilon_\theta(x^{pr}_{t'},t',c_{classe})\rVert^2\end{aligned}$$
+
+L'article prend $\lambda=1$. On combine souvent DreamBooth et LoRA : on garde cette perte, en n'entraînant que les matrices $A$ et $B$.
+
+**IP‑Adapter.** L'image de référence, encodée par CLIP, devient 4 tokens. Chaque cross-attention garde sa partie texte et en reçoit une seconde, avec les mêmes requêtes et ses propres $K'$ et $V'$ :
+
+$$\mathrm{softmax}\!\Big(\tfrac{QK^\top}{\sqrt d}\Big)V+\lambda\,\mathrm{softmax}\!\Big(\tfrac{QK'^\top}{\sqrt d}\Big)V'$$
+
+Avec $\lambda=0$, on retrouve le modèle de départ.
+
+**Les paramètres de LoRA.** Le U‑Net de SD 1.5 a 5, 5 et 6 blocs transformer de largeur $D=320$, 640 et 1280. Chacun a huit projections d'attention, dont la somme des dimensions d'entrée et de sortie vaut $14D+1536$. Le total est $199\,296\,r$, soit 797 184 pour $r=4$.
+:::
+
+::: retenir
+- **Condition** : à $c$ fixée, l'optimum du réseau est $\mathbb E[\varepsilon\mid x_t,c]$. Un vecteur s'ajoute au time embedding, une carte alignée se concatène à l'entrée, une séquence passe par la cross-attention.
+- **Cross-attention** : $\mathrm{softmax}(QK^\top/\sqrt d)\,V$, avec $Q$ tirée de l'image, $K$ et $V$ du texte. Chaque position reçoit une moyenne des valeurs des tokens.
+- **CFG** : $\tilde\varepsilon=\varepsilon_\varnothing+w\,(\varepsilon_c-\varepsilon_\varnothing)$. La différence $\varepsilon_\varnothing-\varepsilon_c$ est, à un facteur près, le gradient d'un classifieur implicite. Le score guidé est exact à chaque timestep, mais les images obtenues ne suivent pas la densité $\tilde q_0$.
+- **ControlNet** : une copie entraînée de l'encodeur, reliée au modèle gelé par des zero convolutions. Au premier pas, $\partial\mathcal L/\partial W=g\,h^\top\ne0$ mais $\partial\mathcal L/\partial h=W^\top g=0$.
+- **LoRA** : $W'=W+BA$, de rang $r$, avec $B=0$ à l'initialisation.
+:::
+
+::: suivant
+Un texte, une guidance scale et, au besoin, une carte de contours déterminent maintenant ce que le modèle génère. [La page suivante](stable-diffusion.html) assemble ces composants, le U‑Net et l'autoencodeur en un modèle complet, Stable Diffusion.
+:::
+
+## Sources
+
+- [Latent diffusion](https://arxiv.org/abs/2112.10752), section 3.3 pour la cross-attention.
+- [Classifier‑free guidance](https://arxiv.org/abs/2207.12598), tableau 1 pour les mesures (l'article écrit $(1+w)\,\varepsilon_c-w\,\varepsilon_\varnothing$ : son $w=0$ est notre $w=1$), et [classifier guidance](https://arxiv.org/abs/2105.05233), section 4.
+- [Bradley et Nakkiran, 2024](https://arxiv.org/abs/2408.09000), pour la distribution que le CFG échantillonne, et le [negative prompt](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/Negative-prompt) dans l'interface qui l'a répandu.
+- [ControlNet](https://arxiv.org/abs/2302.05543), et son [code officiel](https://github.com/lllyasviel/ControlNet) avec une page sur les [zero convolutions](https://github.com/lllyasviel/ControlNet/blob/main/docs/faq.md).
+- [Guidance: a cheat code for diffusion models](https://sander.ai/2022/05/26/guidance.html), de Sander Dieleman.

@@ -1,0 +1,497 @@
+---
+title: "Le latent"
+description: "La diffusion latente emploie deux modèles : un autoencodeur, qui réduit l'image à un latent 48 fois plus petit, et un modèle de diffusion, qui apprend la distribution de ce latent. Entraîné avec une erreur quadratique seule, l'autoencodeur produit des images floues ; LPIPS et la perte adverse de PatchGAN corrigent ce défaut."
+page: latent
+racine: ""
+repo: [stable_diffusion/autoencoder/vae.py, stable_diffusion/autoencoder/vqvae.py, stable_diffusion/autoencoder/lpips.py, stable_diffusion/autoencoder/discriminator.py, stable_diffusion/utils/latent_scale.py]
+papier: [{ nom: "Latent diffusion, 2021", url: "https://arxiv.org/abs/2112.10752" }, { nom: "VQGAN, 2020", url: "https://arxiv.org/abs/2012.09841" }, { nom: "LPIPS, 2018", url: "https://arxiv.org/abs/1801.03924" }, { nom: "PatchGAN, 2016", url: "https://arxiv.org/abs/1611.07004" }]
+---
+
+## VAE et VQ‑VAE {#vae n="7" grand="1"}
+
+{{< figure latent "L'entraînement va de l'image $x$ au latent bruité $z_T$, la génération de $z_T$ à une nouvelle image. Les dimensions sont celles de Stable Diffusion ; les latents, agrandis, sont schématisés par une réduction de l'image à 12×12 cases." >}}
+
+::: pourquoi
+- **Le problème.** Une image 512×512 a 786 432 dimensions, que le débruiteur traite à chaque évaluation. Or l'essentiel de ses bits code des détails à haute fréquence, presque imperceptibles.
+- **L'idée.** Entraîner d'abord un autoencodeur, qui projette l'image dans un latent de plus basse résolution. La diffusion n'apprend ensuite que la distribution de ce latent, et le décodeur rend l'image.
+- **Ce qu'on y gagne.** Le latent de Stable Diffusion a 48 fois moins de dimensions et garde l'organisation spatiale de l'image. En contrepartie, l'erreur de reconstruction de l'autoencodeur limite la qualité de toute image générée.
+:::
+
+### Compression perceptuelle et compression sémantique
+
+La diffusion latente répartit entre deux modèles ce qu'un modèle en pixels confie à un seul réseau ([Rombach et al., 2021](https://arxiv.org/abs/2112.10752)). Un encodeur $\mathcal E$ et un décodeur $\mathcal D$ se chargent de la **compression perceptuelle** : ils éliminent des détails à haute fréquence, coûteux à coder mais presque invisibles. Avec DDPM, plus de la moitié des bits qui codent sans perte une image CIFAR‑10 décrivent des écarts d'environ un niveau sur 256. La diffusion se limite à la **compression sémantique** : elle apprend la distribution de ce qui reste, les objets, leur disposition, leur style.
+
+::: cle
+$$z=\mathcal E(x)\in\mathbb R^{c\times\frac Hf\times\frac Wf},\qquad\hat x=\mathcal D(z)\approx x\in\mathbb R^{3\times H\times W}$$
+:::
+
+où $f$ est le facteur de réduction de chaque côté, et $c$ le nombre de canaux du latent. Pour Stable Diffusion, $f=8$ et $c=4$ : une image 3×512×512 devient un latent 4×64×64. L'article compare des facteurs de 1 à 32. À 1 ou 2, la diffusion reste lente à entraîner ; à 32, trop d'information est perdue ; 4 et 8 donnent les meilleurs résultats.
+
+La diffusion part de ce latent, noté alors $z_0$, et $z_t$ en est la version bruitée. Le latent reste une grille, où chaque position décrit une région de $f\times f$ pixels. Le même U‑Net ou le même DiT s'y applique donc : seul change le nombre de canaux d'entrée et de sortie. Le coût des convolutions est proportionnel au nombre de positions, et celui de l'attention croît au moins aussi vite : pour $f=8$, une évaluation coûte au moins 64 fois moins. L'autoencodeur est entraîné en premier, puis gelé.
+
+La reconstruction seule ne fixe pas l'amplitude du latent : si l'encodeur le multiplie par une constante et que le décodeur l'en divise, $\hat x$ ne change pas. Il faut donc le régulariser : par une divergence de Kullback‑Leibler (KL) dans le VAE, par un codebook dans le VQ‑VAE.
+
+### Le VAE : une gaussienne par image
+
+Dans un VAE, l'encodeur ne rend pas un point, mais une loi gaussienne $q(z\mid x)=\mathcal N\big(\mu(x),\,\mathrm{diag}\,\sigma^2(x)\big)$, dans laquelle on tire le latent.
+
+{{< schema vae "Pour MNIST, de 1×32×32 vers un latent 4×8×8. Les blocs sont ceux du U‑Net, sans timestep." >}}
+
+Le décodeur reconstruit $\hat x$ à partir de $z$ seul, sans skip connection : à la génération, l'encodeur n'est pas évalué, et toute l'information doit passer par $z$.
+
+:::: cote
+::: {}
+Un tirage aléatoire ne laisse pas passer le gradient vers $\mu$ et $\sigma$. La **reparamétrisation** isole donc l'aléa dans un bruit $\varepsilon$ qui ne dépend d'aucun paramètre :
+
+$$z=\mu+\sigma\odot\varepsilon,\qquad\varepsilon\sim\mathcal N(0,I)$$
+
+$z$ est alors une fonction dérivable de $\mu$ et de $\sigma$. Une fois l'autoencodeur entraîné, le code prend $z=\mu$.
+:::
+::: {}
+{{< code stable_diffusion/autoencoder/vae.py 102-110 >}}
+:::
+::::
+
+La perte d'un VAE est l'opposé d'une borne inférieure de la log-vraisemblance, l'ELBO, déjà utilisée pour la [diffusion](debruiter.html#elbo). Il n'y a ici qu'une variable latente, et l'encodeur est appris.
+
+:::: {.proposition #elbo-vae}
+**Proposition 4.1 (ELBO d'un VAE).** Soit un prior $p(z)=\mathcal N(0,I)$, un décodeur $p(x\mid z)$ et un encodeur $q(z\mid x)=\mathcal N(\mu,\mathrm{diag}\,\sigma^2)$, où $\mu$ et $\sigma$ dépendent de $x$. Alors, pour toute image $x$,
+
+::: cle
+$$\log p(x)\ \ge\ \underbrace{\mathbb E_{q(z\mid x)}\log p(x\mid z)}_{\text{reconstruction}}-\underbrace{D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)}_{\text{régularisation}}$$
+:::
+
+$$D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)=\tfrac12\sum_j\big(\mu_j^2+\sigma_j^2-1-\log\sigma_j^2\big)$$
+::::
+
+::: {.preuve #preuve-elbo-vae titre="Démonstration de la proposition 4.1" idee="On multiplie et divise par $q(z\mid x)$, puis on applique l'inégalité de Jensen. La KL ne demande que deux moments de $z$."}
+**La borne.**
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\log p(x)$ | $=\log\displaystyle\int p(x\mid z)\,p(z)\,dz$ | on intègre la variable latente |
+| | $=\log\ \mathbb E_{q(z\mid x)}\left[\dfrac{p(x\mid z)\,p(z)}{q(z\mid x)}\right]$ | on multiplie et on divise par $q(z\mid x)$ |
+| | $\ge\ \mathbb E_{q(z\mid x)}\left[\log\dfrac{p(x\mid z)\,p(z)}{q(z\mid x)}\right]$ | Jensen : le logarithme est concave |
+| | $=\mathbb E_{q(z\mid x)}\log p(x\mid z)-D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)$ | on sépare le logarithme |
+:::
+
+**La KL, en une dimension**, entre $q=\mathcal N(\mu,\sigma^2)$ et $p=\mathcal N(0,1)$ :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $D_{KL}$ | $=\mathbb E_q\big[\log q(z)-\log p(z)\big]$ | définition |
+| | $=\mathbb E_q\left[-\log\sigma-\dfrac{(z-\mu)^2}{2\sigma^2}+\dfrac{z^2}{2}\right]$ | les $\log\sqrt{2\pi}$ s'annulent |
+| | $=-\log\sigma-\dfrac12+\dfrac{\mu^2+\sigma^2}{2}$ | $\mathbb E_q(z-\mu)^2=\sigma^2$ et $\mathbb E_q\,z^2=\mu^2+\sigma^2$ |
+| | $=\tfrac12\big(\mu^2+\sigma^2-1-\log\sigma^2\big)$ | $1/2$ en facteur |
+:::
+
+Les composantes de $z$ sont indépendantes sous les deux lois : leurs KL s'ajoutent.
+:::
+
+Le premier terme mesure la fidélité de la reconstruction : c'est une erreur L2 si $p(x\mid z)$ est gaussienne, une erreur L1 si elle est laplacienne. Le second rapproche la loi de chaque latent de $\mathcal N(0,I)$.
+
+### Une régularisation presque nulle {#poids-kl}
+
+Dans la diffusion latente, la KL est multipliée par un poids $\lambda=10^{-6}$. Un VAE utilisé seul demande une KL bien plus forte, car il génère en tirant $z$ dans $\mathcal N(0,I)$ : la distribution des latents doit en être proche. Ici, la diffusion apprend cette distribution, et la KL ne sert plus qu'à borner l'amplitude des latents.
+
+**L'encodeur devient presque déterministe.** Avec une reconstruction L2, $\lambda$ est la variance que l'on suppose au décodeur : si $p(x\mid z)=\mathcal N\big(\mathcal D(z),\lambda I\big)$, l'opposé de l'ELBO vaut, à une constante près et après multiplication par $\lambda$,
+
+$$\tfrac12\,\mathbb E_{q(z\mid x)}\lVert x-\mathcal D(z)\rVert^2+\lambda\,D_{KL}\big(q(z\mid x)\,\Vert\,p(z)\big)$$
+
+Pour des pixels dans $[-1,1]$, $\lambda=10^{-6}$ correspond à un écart-type de 0,001, soit un huitième de niveau de gris : on demande une reconstruction presque exacte.
+
+::: {.proposition #variance-latent}
+**Proposition 4.2 (variance du latent selon le poids de la KL).** Soit $\mathcal D$ un décodeur linéarisé autour de $\mu$, $\mathcal D(\mu+\delta)=\mathcal D(\mu)+J\delta$, et $a_j$ le carré de la norme de la $j$‑ième colonne de $J$. Alors la variance qui minimise la perte ci-dessus est
+
+$$\sigma_j^2=\frac{\lambda}{\lambda+a_j}$$
+:::
+
+::: {.preuve #preuve-variance-latent titre="Démonstration de la proposition 4.2" idee="Le bruit ajouté à $z$ augmente l'erreur de reconstruction en proportion de $\sigma_j^2$, et la KL s'oppose à ce que $\sigma_j$ tende vers 0. On annule la dérivée."}
+On note $r=x-\mathcal D(\mu)$. Comme $z=\mu+\sigma\odot\varepsilon$, l'erreur est $x-\mathcal D(z)=r-J(\sigma\odot\varepsilon)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\lVert x-\mathcal D(z)\rVert^2$ | $=\lVert r\rVert^2+\mathbb E\lVert J(\sigma\odot\varepsilon)\rVert^2$ | $\varepsilon$ est centré : le terme croisé est nul |
+| | $=\lVert r\rVert^2+\sum_ja_j\sigma_j^2$ | composantes de $\varepsilon$ indépendantes, de variance 1 |
+| perte en $\sigma_j$ | $=\tfrac12a_j\sigma_j^2+\tfrac\lambda2\big(\sigma_j^2-\log\sigma_j^2\big)+C$ | proposition 4.1 |
+| dérivée en $\sigma_j^2$ | $=\tfrac12\Big(a_j+\lambda-\dfrac{\lambda}{\sigma_j^2}\Big)$ | on dérive par rapport à $\sigma_j^2$ |
+:::
+
+La perte est convexe en $\sigma_j^2$, et sa dérivée s'annule pour $\sigma_j^2=\lambda/(\lambda+a_j)$ : c'est le minimum.
+:::
+
+Le coefficient $a_j$ mesure de combien la reconstruction change avec la composante $j$. Avec $\lambda=10^{-6}$, $\sigma_j$ est presque nul pour toute composante utile. Avec $\lambda=1$, une composante de faible effet ($a_j\ll1$) recevrait au contraire $\sigma_j\approx1$, l'écart-type du prior : elle ne transmettrait presque plus d'information, et le détail qu'elle code serait perdu.
+
+### Le facteur d'échelle du latent {#echelle-latent}
+
+On divise le latent par son écart-type avant la diffusion, car le noise schedule est réglé pour des données de variance 1. La KL empêche l'amplitude de croître sans limite mais, aussi faible, elle ne la ramène pas à 1 : l'écart-type du latent de Stable Diffusion est d'environ 5,5. Sans correction, le SNR serait trente fois plus grand à chaque timestep, et il resterait au dernier un signal d'écart-type $5{,}5\sqrt{\bar\alpha_T}\approx0{,}37$, alors que la génération part d'un bruit pur.
+
+L'écart-type se mesure sur quelques batches d'images. Pour Stable Diffusion, le latent est multiplié par $1/5{,}49=0{,}18215$ avant la diffusion, et divisé par ce facteur avant le décodeur. Chaque autoencodeur a le sien : 0,13025 pour SDXL.
+
+{{< code stable_diffusion/utils/latent_scale.py 16-21 >}}
+
+{{< image vae-recon.png "En haut, des images MNIST ; au milieu, les quatre canaux de leur latent 4×8×8, où l'organisation spatiale du chiffre se lit encore ; en bas, les reconstructions. Version réduite de mon VAE, entraînée avec L1 et KL seulement ; images d'entraînement." "Images MNIST, leurs latents et leurs reconstructions" >}}
+
+::: {.aparte titre="Les dimensions des latents, de mon VAE à FLUX.2"}
+::: tableau
+| | Entrée | Latent | Réduction du nombre de valeurs |
+|:--|:--|:--|--:|
+| Mon VAE (MNIST) | 1×32×32 | 4×8×8 | 4 fois |
+| Mon VQ‑VAE (MNIST) | 1×32×32 | 4×4×4 | 16 fois |
+| Stable Diffusion 1.5 | 3×512×512 | 4×64×64 | 48 fois |
+| SD3, FLUX.1 | 3×1024×1024 | 16×128×128 | 12 fois |
+| FLUX.2 | 3×1024×1024 | 32×128×128 | 6 fois |
+:::
+
+[SD3](https://arxiv.org/abs/2403.03206) garde $f=8$ mais passe de 4 à 16 canaux : la reconstruction gagne 3,5 dB de PSNR, de 25,1 à 28,6 (le PSNR mesure l'erreur quadratique en décibels : plus il est élevé, plus la reconstruction est fidèle). Les canaux supplémentaires n'allongent pas la séquence de tokens, donc ne changent presque pas le coût du débruiteur.
+
+Mon poids de KL est celui de l'article, avec une réserve : je moyenne les pertes là où le code officiel les somme. Comme mon latent a quatre fois moins de valeurs que l'image, ma KL pèse quatre fois plus. Elle reste négligeable.
+:::
+
+### Le VQ‑VAE : un latent discret
+
+Le VAE limite l'information du latent par un bruit, le VQ‑VAE par un arrondi. Un **codebook** est une table apprise de $K$ vecteurs $e_1,\dots,e_K$, de la dimension des canaux du latent. L'encodeur rend un vecteur $z_e$ par position, sans moyenne ni variance, et la quantification le remplace par son plus proche voisin :
+
+::: cle
+$$z_q=e_{k^\star},\qquad k^\star=\arg\min_k\lVert z_e-e_k\rVert_2$$
+:::
+
+{{< schema vqvae "Dans mon repo, $K=8192$ : une image devient une grille de 4×4 indices, de 13 bits chacun. En pointillé, le trajet du gradient, qui contourne l'argmin." >}}
+
+L'argmin est constant par morceaux : son gradient est nul presque partout, et l'encodeur n'apprendrait rien de la reconstruction. L'entraînement repose donc sur une approximation du gradient et sur deux pertes supplémentaires. On note $\mathrm{sg}$ (*stop-gradient*) l'opération qui garde une valeur et annule son gradient :
+
+::: cle
+$$z_q\leftarrow z_e+\mathrm{sg}[z_q-z_e],\qquad\mathcal L_{VQ}=\underbrace{\lVert\mathrm{sg}[z_e]-z_q\rVert^2}_{\text{codebook}}+\beta\,\underbrace{\lVert z_e-\mathrm{sg}[z_q]\rVert^2}_{\text{commitment}}$$
+:::
+
+1. **Straight-through.** Le décodeur reçoit $z_q$, mais son gradient est recopié tel quel sur $z_e$, comme si la quantification était l'identité. L'approximation est d'autant meilleure que $z_q$ est proche de $z_e$.
+2. **Perte de codebook.** À cause de cette copie, le codebook ne reçoit aucun gradient de la reconstruction. Ce terme déplace donc chaque vecteur choisi vers la moyenne des sorties de l'encodeur qu'il remplace : c'est un $k$-means, fait par descente de gradient.
+3. **Perte de commitment.** Sans elle, les sorties de l'encodeur pourraient croître sans limite, ou changer de vecteur plus vite que le codebook ne s'adapte. Ce terme retient donc $z_e$ près du vecteur choisi. Son poids est $\beta=0{,}25$ ; dans l'article, le résultat ne change pas entre 0,1 et 2.
+
+::: {.aparte titre="Le déplacement des vecteurs en deux dimensions, et les vecteurs inutilisés"}
+{{< figure codebook "Un codebook de 18 vecteurs en dimension 2. La zone colorée contient tous les $z_e$ quantifiés par le même vecteur. À chaque itération, la perte de codebook déplace le vecteur choisi vers $z_e$, et la perte de commitment déplace $z_e$ vers lui, quatre fois moins." >}}
+
+Seul un vecteur choisi reçoit un gradient. Un vecteur éloigné de toutes les sorties de l'encodeur n'est jamais choisi, donc ne bouge plus : une partie du codebook reste inutilisée (*codebook collapse*). Deux remèdes sont courants : initialiser tous les vecteurs près de zéro, dans $[-1/K,1/K]$ comme le code de [VQGAN](https://arxiv.org/abs/2012.09841), ou replacer les vecteurs inactifs sur des sorties de l'encodeur.
+:::
+
+::: {.aparte titre="Le code du quantificateur, et le choix entre VAE et VQ‑VAE"}
+{{< code stable_diffusion/autoencoder/vqvae.py 17-28 >}}
+
+::: tableau
+| | Mon VAE | Mon VQ‑VAE |
+|:--|:--|:--|
+| Latent | continu | indices dans un codebook |
+| Sortie de l'encodeur | $2\times4$ canaux, $\mu$ et $\log\sigma^2$ | 4 canaux, $z_e$ |
+| Régularisation | KL, poids $10^{-6}$ | codebook + 0,25 × commitment |
+| Encodeur, décodeur | 1,40 M et 1,47 M | 1,98 M et 2,71 M, plus 32 768 pour le codebook |
+:::
+
+La diffusion latente fonctionne avec les deux, et Stable Diffusion utilise la version KL. Dans la version VQ, l'article diffuse $z_e$, avant quantification, et la quantification devient la première couche du décodeur : elle ramène sur le codebook les petites erreurs de la diffusion. Mon code diffuse après la quantification, sans cette correction.
+:::
+
+Dans les deux cas, la régularisation est faible, et la qualité de l'autoencodeur dépend surtout de sa perte de reconstruction. Or une erreur pixel par pixel, L1 ou L2, donne des images floues.
+
+## LPIPS {#lpips n="8" grand="1"}
+
+{{< figure distances "Deux versions d'une même image, comparées à l'original $x$. En jaune, celle que chaque distance juge la plus proche : pixel par pixel, la version lissée ; entre features normalisées $\varphi$, la version décalée, qui a gardé ses détails. Dans une colonne, les deux cartes ont la même échelle. Un banc de filtres orientés remplace ici VGG16." >}}
+
+::: pourquoi
+- **Le problème.** Une perte L2 compare les images pixel par pixel. Quand plusieurs détails sont plausibles, elle est minimale pour leur moyenne, une image floue.
+- **L'idée.** Comparer les features des deux images dans un réseau de classification gelé, VGG16, à cinq profondeurs. Les canaux sont pondérés par des poids ajustés sur des jugements humains de similarité.
+- **Ce qu'on y gagne.** Une perte dérivable, plus proche de la perception, qui pénalise la disparition des textures. Elle demande une évaluation de VGG16 par image, et ne compare qu'à une seule référence.
+:::
+
+### Pourquoi la L2 rend flou {#pourquoi-la-l2-rend-flou}
+
+**La L2 est minimale pour la moyenne des images compatibles avec le latent.** Le latent $z$ ne détermine pas l'image : les hautes fréquences ont été en partie éliminées, et plusieurs images nettes, de textures différentes, lui correspondent. On note $p(x\mid z)$ leur loi. Le décodeur n'en rend pourtant qu'une.
+
+::: {.proposition #moyenne-conditionnelle}
+**Proposition 4.3 (le minimum de la L2 est une moyenne).** Soit $z$ un latent, $m=\mathbb E[x\mid z]$ et $V=\mathbb E\big[\lVert x-m\rVert^2\mid z\big]$, supposée finie.
+
+(i) Pour toute image $\hat x$ qui ne dépend que de $z$, $\ \mathbb E\big[\lVert x-\hat x\rVert^2\mid z\big]=V+\lVert m-\hat x\rVert^2$. L'erreur est donc minimale pour $\hat x=m$, où elle vaut $V$.
+
+(ii) Soit $x'$ une image tirée dans $p(x\mid z)$, indépendamment de $x$. Alors $\ \mathbb E\big[\lVert x-x'\rVert^2\mid z\big]=2V$.
+:::
+
+::: {.preuve #preuve-moyenne titre="Démonstration de la proposition 4.3" idee="On ajoute et retire la moyenne $m$. Dans les deux cas, le terme croisé est nul."}
+Toutes les espérances sont prises sachant $z$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathbb E\lVert x-\hat x\rVert^2$ | $=\mathbb E\lVert(x-m)+(m-\hat x)\rVert^2$ | on ajoute et on retire $m$ |
+| | $=\mathbb E\lVert x-m\rVert^2+\lVert m-\hat x\rVert^2+2\,\mathbb E[x-m]^\top(m-\hat x)$ | $m-\hat x$ est constant sachant $z$ |
+| | $=V+\lVert m-\hat x\rVert^2$ | $\mathbb E[x-m]=0$ |
+| $\mathbb E\lVert x-x'\rVert^2$ | $=\mathbb E\lVert(x-m)-(x'-m)\rVert^2$ | on ajoute et on retire $m$ |
+| | $=\mathbb E\lVert x-m\rVert^2+\mathbb E\lVert x'-m\rVert^2$ | $x$ et $x'$ indépendantes, de moyenne $m$ |
+| | $=2V$ | $x$ et $x'$ ont la même loi |
+:::
+:::
+
+Une moyenne de textures différentes n'a plus de texture : un pixel blanc ou noir à chances égales devient gris, et $m$ est une image lissée. La L2 la préfère à toute image nette plausible, dont l'erreur est en moyenne deux fois plus grande. Le flou ne vient donc pas d'un défaut de capacité du décodeur : c'est le minimum de sa perte. Avec la L1, le minimum est atteint par la **médiane** conditionnelle de chaque pixel : les bords sont plus francs, mais la texture disparaît aussi.
+
+::: {.aparte titre="Pourquoi la diffusion, entraînée elle aussi avec une L2, ne donne pas d'images floues"}
+Son estimation $\hat x_0$ est bien une moyenne conditionnelle, floue à fort bruit. Mais elle ne sert qu'à calculer une transition. Au timestep suivant, elle est recalculée à partir d'un état moins bruité, compatible avec moins d'images, et elle devient plus nette. Le décodeur de l'autoencodeur, lui, répond en une seule évaluation.
+:::
+
+### La définition de LPIPS
+
+LPIPS (*Learned Perceptual Image Patch Similarity*, [Zhang et al., 2018](https://arxiv.org/abs/1801.03924)) compare des features au lieu des pixels. On évalue séparément $x$ et $\hat x$ dans le même VGG16, un réseau convolutif entraîné à classer ImageNet, dont les poids sont gelés. On relève les features de cinq couches : à la couche $l$, un vecteur $y^l_{hw}(x)$ de $C_l$ composantes en chaque position $(h,w)$ d'une grille $H_l\times W_l$.
+
+:::: {.definition #lpips-definition}
+**Définition 4.4 (LPIPS).** Soit $w^l_c\ge0$ un poids par canal, et $\hat y^{\,l}_{hw}=y^l_{hw}/\lVert y^l_{hw}\rVert_2$ les features normalisées sur les canaux. La distance LPIPS est
+
+::: cle
+$$d(x,\hat x)=\sum_{l=1}^{5}\frac1{H_lW_l}\sum_{h,w}\ \sum_{c=1}^{C_l}w^l_c\,\big(\hat y^{\,l}_{hwc}(x)-\hat y^{\,l}_{hwc}(\hat x)\big)^2$$
+:::
+::::
+
+{{< zoom ae-train:lp>lpips "Chacune des cinq couches fournit un écart, et LPIPS en est la somme." >}}
+
+:::: cote
+::: {}
+La normalisation sur les canaux conserve la direction du vecteur de features, pas sa norme : on compare quels motifs sont présents en une position, et non leur contraste. Avec des poids égaux à 1, la somme sur $c$ vaut $2(1-\cos)$, où $\cos$ est le cosinus entre les deux vecteurs.
+
+Les premières couches répondent à des bords et à des textures fines, les dernières à des parties d'objets. La somme compare donc les images à plusieurs échelles.
+:::
+::: {}
+::: tableau
+| $l$ | Couche | Canaux | Champ réceptif |
+|:--|:--|--:|--:|
+| 1 | relu1_2 | 64 | 5 px |
+| 2 | relu2_2 | 128 | 14 px |
+| 3 | relu3_3 | 256 | 40 px |
+| 4 | relu4_3 | 512 | 92 px |
+| 5 | relu5_3 | 512 | 196 px |
+:::
+:::
+::::
+
+### Ce que change une distance entre features {#qui-voit-quoi}
+
+**Une distance entre features pénalise la disparition d'une texture bien plus que son déplacement.** Dans la [figure en tête de partie](#lpips), la version lissée est 3 fois plus proche de l'original que la version décalée si l'on compare les pixels, et 15 fois plus éloignée si l'on compare les features. Lisser l'image supprime les réponses des filtres aux motifs fins, alors qu'un petit décalage ne fait que les déplacer.
+
+Il en va de même pour deux tirages d'une même texture : les filtres y répondent de façon voisine, alors que la moyenne $m$ de tous les tirages, lissée, n'a plus ces motifs. Une telle perte préfère donc, contrairement à la L2, une texture plausible à cette moyenne.
+
+{{< figure textures "Trois tirages d'une même texture, sur les mêmes basses fréquences, et la moyenne $m$ de tous les tirages possibles. En jaune, les images que chaque distance juge les plus proches de $x$. Entre pixels, c'est $m$ : son erreur quadratique est $V$, contre $2V$ pour $x'$ et $x''$, comme le prévoit la proposition 4.3. Entre features, $m$ est au contraire près de sept fois plus éloignée." >}}
+
+La normalisation rend toutefois la distance peu sensible à la luminosité et au contraste. On garde donc une perte L1 à côté de LPIPS, pour fixer les couleurs.
+
+::: {.aparte titre="Comment ces deux figures sont calculées"}
+**Les deux versions.** L'image a 160×160 pixels, entre 0 et 1. La version lissée est sa convolution par une gaussienne d'écart-type 2 pixels, la version décalée une translation de 3 pixels. Les features sont les amplitudes des réponses de 12 filtres de Gabor (trois échelles, quatre orientations), moyennées par une gaussienne d'écart-type 4 pixels. On leur applique la définition 4.4 pour une seule couche, avec des poids égaux à 1. Ce n'est pas LPIPS, qui emploie cinq couches de VGG16, mais c'est le même mécanisme.
+
+**Les trois tirages.** Les basses fréquences sont celles de l'image, lissée par une gaussienne d'écart-type 3 pixels. Chaque tirage y ajoute un bruit indépendant, de même écart-type local que les détails retirés. L'espérance des tirages est donc l'image lissée. Les features sont les mêmes que ci-dessus.
+:::
+
+### Des poids calibrés sur des jugements humains
+
+Les 1 472 poids $w^l_c$ sont les seuls paramètres appris. Des participants voient une image de référence de 64×64 pixels et deux versions dégradées, et choisissent la plus proche. Un petit réseau prédit leur choix à partir des deux distances, et l'on ajuste les poids $w$ par entropie croisée sur environ 300 000 réponses. Ces poids sont maintenus positifs ou nuls, car un écart supplémentaire ne doit jamais réduire la distance.
+
+Fréquence d'accord avec les participants, en moyenne sur six jeux de test :
+
+::: tableau
+| Distance | Accord |
+|:--|--:|
+| L2 | 63,2 % |
+| SSIM, sur des moyennes et des variances locales | 63,1 % |
+| VGG16, poids égaux | 67,0 % |
+| VGG16, poids $w$ appris | 69,2 % |
+| Un participant, face aux autres | 73,9 % |
+:::
+
+Les features d'un classifieur suivent donc mieux la perception que les pixels, avant même tout calibrage. Ce résultat vient de leur apprentissage : un réseau aux poids aléatoires ne dépasse pas 64,3 %.
+
+::: {.aparte titre="Le code, les poids publiés, et une différence d'écriture avec l'article"}
+{{< code stable_diffusion/autoencoder/lpips.py 83-95 >}}
+
+Il faut charger les poids $w$ publiés, comme le fait `load_lpips`. Tirés au hasard, une partie serait négative, et la distance pourrait baisser quand les images s'éloignent. Si le fichier manque, le code donne le même poids à tous les canaux :
+
+{{< code stable_diffusion/autoencoder/lpips.py 107-114 >}}
+
+L'article écrit $\lVert w_l\odot(\hat y-\hat y_0)\rVert^2$, avec le poids à l'intérieur du carré. Le code, l'officiel comme le mien, pondère après le carré : le $w$ du code est le carré de celui de l'article.
+
+Une perte sur les features de VGG16 laisse par ailleurs un léger motif quadrillé dans les images ([Johnson et al., 2016](https://arxiv.org/abs/1603.08155)).
+:::
+
+### Les limites
+
+- **La référence reste unique.** LPIPS compare $\hat x$ à l'image d'origine. Quand plusieurs textures sont compatibles avec $z$, son minimum est encore un compromis, entre leurs features cette fois.
+- **Le réseau est gelé.** Le décodeur peut exploiter ses invariances : on sait construire des images très différentes à l'œil et proches pour LPIPS ([Kettunen et al., 2019](https://arxiv.org/abs/1906.03973)).
+
+Aucune de ces distances ne dit si $\hat x$ ressemble à une vraie image. C'est ce que mesure un discriminateur.
+
+## PatchGAN {#patchgan n="9" grand="1"}
+
+{{< figure logits "Un logit ne dépend que d'un patch de 70×70 pixels, en jaune. Pour une image 256×256, le discriminateur rend ainsi 900 logits au lieu d'un seul, et la carte localise la zone lissée. La teinte d'une case est la part lissée de son patch, et non la sortie d'un réseau entraîné." >}}
+
+::: pourquoi
+- **Le problème.** L1 et LPIPS mesurent un écart à l'original, pas le réalisme de la reconstruction. Quand la compression a supprimé les hautes fréquences, le décodeur rend donc une texture lissée.
+- **L'idée.** Ajouter une perte adverse : un discriminateur convolutif apprend à distinguer les images réelles des reconstructions. Il rend un logit par patch de 70×70 pixels, et non un seul pour l'image.
+- **Ce qu'on y gagne.** Le décodeur synthétise des textures réalistes là où l'information manque. En contrepartie, il faut entraîner un second réseau, de 2,8 millions de paramètres, et les détails ajoutés sont plausibles, mais inventés.
+:::
+
+### Une perte adverse
+
+Un second réseau, le discriminateur $D_\psi$, est entraîné en même temps que l'autoencodeur. Il reçoit une image et rend des *logits*, des nombres réels : positifs s'il la classe comme réelle, négatifs s'il la classe comme reconstruite. L'autoencodeur est entraîné à obtenir des logits élevés pour ses reconstructions. Avec la hinge loss, celle du code de Stable Diffusion et de VQGAN, un VQ‑VAE entraîné avec ces mêmes pertes, les deux pertes sont
+
+::: cle
+$$\mathcal L_D=\tfrac12\,\mathbb E\big[\max(0,1-D_\psi(x))\big]+\tfrac12\,\mathbb E\big[\max(0,1+D_\psi(\hat x))\big],\qquad\mathcal L_G=-\mathbb E\big[D_\psi(\hat x)\big]$$
+:::
+
+La perte complète de l'autoencodeur réunit alors tous les termes de cette page, où $\mathcal L_{reg}$ est la KL, avec $\lambda_{reg}=10^{-6}$ (le $\lambda$ [ci-dessus](#poids-kl)), ou $\mathcal L_{VQ}$, avec $\lambda_{reg}=1$ :
+
+::: cle
+$$\mathcal L_{rec}=\lVert x-\hat x\rVert_1+\mathrm{LPIPS}(x,\hat x),\qquad\mathcal L_{AE}=\mathcal L_{rec}+\lambda_{reg}\,\mathcal L_{reg}+\lambda_{adv}\,\mathcal L_G$$
+:::
+
+{{< schema ae-train "Les deux mises à jour alternent sur chaque batch : la première minimise $\mathcal L_{AE}$, la seconde $\mathcal L_D$." >}}
+
+### Ce que le discriminateur estime
+
+Le discriminateur optimal compare deux densités, celle des images réelles et celle des reconstructions. Le résultat vaut aussi pour les patchs d'une image.
+
+::: {.proposition #discriminateur-optimal}
+**Proposition 4.5 (discriminateur optimal).** Soit $p_{\text{réel}}$ la densité des images réelles et $p_{\text{rec}}$ celle des reconstructions, toutes deux strictement positives en $x$. À autoencodeur fixé, le logit optimal est
+
+(i) avec l'entropie croisée, $\ D^\star(x)=\log\dfrac{p_{\text{réel}}(x)}{p_{\text{rec}}(x)}$ ;
+
+(ii) avec la hinge loss, $\ D^\star(x)=+1$ si $p_{\text{réel}}(x)>p_{\text{rec}}(x)$, et $-1$ si $p_{\text{réel}}(x)<p_{\text{rec}}(x)$.
+:::
+
+::: {.preuve #preuve-discriminateur titre="Démonstration de la proposition 4.5" idee="La perte est une intégrale sur les images : on la minimise en chaque point $x$ séparément."}
+Au point $x$, on note $u=p_{\text{réel}}(x)$, $r=p_{\text{rec}}(x)$ et $D=D_\psi(x)$. Le facteur $\frac12$ ne change pas le minimum.
+
+**(i) Entropie croisée.** Soit $s(D)=1/(1+e^{-D})$ la sigmoïde, de dérivée $s'=s\,(1-s)$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| perte en $x$ | $=-u\log s(D)-r\log\big(1-s(D)\big)$ | définition |
+| dérivée en $D$ | $=-u\,\big(1-s(D)\big)+r\,s(D)$ | $s'/s=1-s$ et $s'/(1-s)=s$ |
+| $s(D^\star)$ | $=\dfrac{u}{u+r}$ | on annule la dérivée, qui est croissante en $D$ |
+| $D^\star$ | $=\log\dfrac{s(D^\star)}{1-s(D^\star)}=\log\dfrac ur$ | réciproque de la sigmoïde |
+:::
+
+**(ii) Hinge loss.** La perte en $x$ est $u\max(0,1-D)+r\max(0,1+D)$. Elle est affine par morceaux et continue : sa pente vaut $-u$ pour $D<-1$, $r-u$ entre $-1$ et $1$, et $r$ pour $D>1$. Le minimum est donc atteint en $1$ si $u>r$, et en $-1$ si $u<r$.
+:::
+
+Un aplat lissé, comme la moyenne de la proposition 4.3, est fréquent parmi les reconstructions et rare parmi les images réelles : son logit est négatif, et le gradient de $\mathcal L_G$ pousse le décodeur à produire une texture. En revanche, $D_\psi$ ne reçoit jamais l'original en regard de sa reconstruction : il évalue le réalisme, pas la fidélité.
+
+### Un logit par patch
+
+Le discriminateur est entièrement convolutif : cinq convolutions 4×4, sans couche dense. Sa sortie est donc une carte de logits, dont chacun ne dépend, par les convolutions, que d'un patch de côté $r$, son champ réceptif. Soit $j$ l'écart, en pixels de l'image, entre deux positions voisines. En partant de $r=j=1$, une couche de noyau $k$ et de pas $s$ donne
+
+$$r\leftarrow r+(k-1)\,j,\qquad j\leftarrow s\,j$$
+
+Trois convolutions de pas 2, puis deux de pas 1, donnent successivement $r=4$, 10, 22, 46 et enfin **70 pixels**, avec un patch tous les 8 pixels. Une image 256×256 donne ainsi 30×30 logits, moyennés dans la perte.
+
+**Limiter le champ réceptif est un choix**, justifié dans [pix2pix](https://arxiv.org/abs/1611.07004). La L1 contraint déjà les basses fréquences, donc les couleurs et la composition. Il suffit que le discriminateur évalue les hautes fréquences, qui sont locales. Moyenner les logits revient alors à supposer indépendants deux pixels plus éloignés qu'un patch, une bonne approximation pour une texture. Dans les essais de l'article, un discriminateur sur l'image entière donne même de moins bonnes images que des patchs de 70 pixels, peut-être, selon les auteurs, parce que ce réseau plus profond est plus difficile à entraîner.
+
+::: {.aparte #champ-receptif titre="Le calcul couche par couche, le cas de MNIST, et une figure à manipuler"}
+::: tableau
+| Couche 4×4 | Pas $s$ | Champ réceptif $r$ | Écart $j$ | Carte pour 256×256 | Carte pour 32×32 |
+|:--|--:|--:|--:|--:|--:|
+| 1 | 2 | 4 px | 2 px | 128×128 | 16×16 |
+| 2 | 2 | 10 px | 4 px | 64×64 | 8×8 |
+| 3 | 2 | 22 px | 8 px | 32×32 | 4×4 |
+| 4 | 1 | 46 px | 8 px | 31×31 | 3×3 |
+| 5 | 1 | **70 px** | 8 px | **30×30** | **2×2** |
+:::
+
+C'est l'architecture de mon repo et celle de Stable Diffusion. Sur MNIST, le champ réceptif dépasse l'image : chacun des quatre logits dépend de l'image entière.
+
+**Le choix de 70 pixels.** pix2pix compare quatre tailles sur Cityscapes, par la part de pixels qu'un réseau de segmentation classe correctement dans les images générées. Elle vaut 0,66 avec des patchs de 70 pixels, 0,65 avec 16 pixels et 0,42 avec un discriminateur sur l'image entière. Les patchs de 16 pixels laissent aussi un motif de carreaux dans l'image.
+
+{{< figure patchgan-fenetre "À gauche, l'image et le patch d'un logit ; à droite, la carte des logits. Avec « moitiés échangées », la composition est fausse, mais 53 % des patchs contiennent exactement les mêmes pixels qu'avant : leurs logits ne changent pas." >}}
+:::
+
+### Stabiliser l'entraînement
+
+L'entraînement adverse est instable : un discriminateur trop en avance sur le décodeur lui renvoie un gradient peu informatif, ou qui domine celui de la reconstruction. Trois réglages limitent ce risque.
+
+- **La hinge loss.** Son gradient est nul dès qu'un patch est bien classé avec une marge de 1 : seuls les patchs encore ambigus entraînent le discriminateur. Avec l'entropie croisée, le gradient ne s'annule jamais, même sur les patchs bien classés.
+- **Une activation tardive.** Les premières reconstructions diffèrent des images réelles par leurs basses fréquences : un discriminateur les sépare sans rien apprendre des textures. On attend donc que la reconstruction soit correcte : $k_0=1500$ itérations pour mon VAE, 500 pour mon VQ‑VAE, 50 000 pour celui de Stable Diffusion.
+- **Un poids adaptatif.** Le gradient du terme adverse change d'échelle avec le discriminateur : un poids fixe ne convient pas à tout l'entraînement. VQGAN mesure donc les deux gradients au même endroit, sur les poids $G_L$ de la dernière couche du décodeur, que tout gradient traverse avant le reste du réseau, et ramène celui du terme adverse à la norme de celui de la reconstruction :
+
+::: cle
+$$\lambda_{adv}=\frac{\lVert\nabla_{G_L}\mathcal L_{rec}\rVert}{\lVert\nabla_{G_L}\mathcal L_G\rVert+\delta}$$
+:::
+
+où $\delta$, petit, évite une division par zéro. Le code officiel multiplie encore ce poids par 0,5 pour le VAE de Stable Diffusion, ce qui laisse la reconstruction dominer.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 7 : entraîner l'autoencodeur**
+
+1. **pour** $k=1,2,\dots$ **faire**
+2. [$x$ : un batch d'images réelles]{.dans}
+3. [$\hat x=\mathcal D(z)$, avec $z$ issu de $\mathcal E(x)$]{.dans}
+4. [$\mathcal L_{AE}=\mathcal L_{rec}+\lambda_{reg}\,\mathcal L_{reg}$]{.dans}
+5. [**si** $k\ge k_0$, $\ \mathcal L_{AE}\leftarrow\mathcal L_{AE}+\lambda_{adv}\,\mathcal L_G$]{.dans}
+6. [mise à jour de $\mathcal E$ et $\mathcal D$ par $\nabla\mathcal L_{AE}$]{.dans}
+7. [**si** $k\ge k_0$, mise à jour de $D_\psi$ par $\nabla\mathcal L_D\big(x,\mathrm{sg}[\hat x]\big)$]{.dans}
+8. **fin pour**
+:::
+::::
+:::: {}
+Les pertes du discriminateur, puis le poids adaptatif de la ligne 5 :
+
+{{< code stable_diffusion/train_vqvae.py 22-24 >}}
+
+{{< code stable_diffusion/train_vqvae.py 31-34 >}}
+::::
+:::::
+
+::: {.aparte titre="Le gradient de chaque perte, et pourquoi celle du décodeur est $-D_\psi$"}
+Au début, les reconstructions sont faciles à reconnaître et $D_\psi(\hat x)$ est très négatif. La perte d'origine des GAN, $\log(1-s(D))$ avec $s$ la sigmoïde, a alors un gradient presque nul. On utilise donc $-D$, de gradient constant, ou $-\log s(D)$ avec l'entropie croisée. Ici, $D$ est le logit d'un patch reconstruit :
+
+::: tableau
+| Gradient, en valeur absolue | Formule | $D=-3$ | $D=0$ | $D=3$ |
+|:--|:--|--:|--:|--:|
+| Discriminateur, entropie croisée | $s(D)$ | 0,05 | 0,50 | 0,95 |
+| Discriminateur, hinge | $1$ si $D>-1$, sinon $0$ | 0 | 1 | 1 |
+| Décodeur, $\log(1-s(D))$ | $s(D)$ | **0,05** | 0,50 | 0,95 |
+| Décodeur, $-\log s(D)$ | $1-s(D)$ | 0,95 | 0,50 | 0,05 |
+| Décodeur, $-D$ | $1$ | 1 | 1 | 1 |
+:::
+
+Dans mon repo, le VAE utilise l'entropie croisée et $-\log s(D)$, avec un poids fixe de 0,5 ; le VQ‑VAE utilise la hinge loss, $-D$ et le poids adaptatif.
+:::
+
+### Aucun terme ne suffit seul
+
+Chaque terme de la perte contraint ce qu'un autre laisse passer :
+
+::: tableau
+| Terme | Ce qu'il contraint | Ce qu'il laisse passer |
+|:--|:--|:--|
+| L1 | les basses fréquences : couleurs, composition | son minimum, la médiane, n'a pas de texture |
+| LPIPS | la présence des mêmes motifs locaux que l'original | un écart de luminosité ; un compromis entre textures plausibles |
+| Adverse, par patch | le réalisme des hautes fréquences | une texture ou une composition différentes de l'original |
+:::
+
+L'équilibre adverse reste fragile, et ses pertes ne décroissent pas de façon monotone : on suit plutôt la [FID](debruiter.html#fid) entre originaux et reconstructions.
+
+::: retenir
+- **Diffusion latente** : un autoencodeur gelé encode l'image en un latent 4×64×64, 48 fois plus petit. La diffusion n'apprend que la distribution de ce latent.
+- **VAE** : $z=\mu+\sigma\odot\varepsilon$, avec une KL de poids $10^{-6}$, donc un encodeur presque déterministe. On divise ensuite le latent par son écart-type : $\times\,0{,}18215$ pour Stable Diffusion.
+- **VQ‑VAE** : $z_e$ est remplacé par le plus proche vecteur du codebook. Le gradient contourne l'argmin (straight-through), et deux pertes rapprochent codebook et encodeur.
+- **L2** : son minimum est $\mathbb E[x\mid z]$, une image lissée. Une image nette et plausible a une erreur deux fois plus grande.
+- **LPIPS** : l'écart au carré entre features de VGG16 normalisées sur les canaux, à cinq couches, avec un poids par canal ajusté sur des jugements humains.
+- **PatchGAN** : un logit par patch de 70×70 pixels. Le discriminateur compare la densité des images réelles à celle des reconstructions, et force le décodeur à produire des textures.
+:::
+
+::: suivant
+La diffusion se fait maintenant dans un latent, pour un coût bien plus faible qu'en pixels. [La page suivante](controle.html) permet de choisir ce que l'on génère, en conditionnant le débruiteur par un texte.
+:::
+
+## Sources
+
+- [Rombach et al., 2021](https://arxiv.org/abs/2112.10752) : la diffusion latente. La section 4.1 compare les facteurs de réduction, l'annexe G donne la régularisation et l'échelle du latent. Les poids et les facteurs d'échelle viennent de leurs configurations publiées. La part des bits imperceptibles est donnée par la section 4.3 de [DDPM](https://arxiv.org/abs/2006.11239).
+- [Kingma et Welling, 2013](https://arxiv.org/abs/1312.6114), pour le VAE, [van den Oord et al., 2017](https://arxiv.org/abs/1711.00937), pour le VQ‑VAE, et [Esser et al., 2020](https://arxiv.org/abs/2012.09841) (VQGAN), pour le poids adaptatif.
+- [Zhang et al., 2018](https://arxiv.org/abs/1801.03924) : LPIPS. Les accords avec les participants viennent du tableau 5. [Isola et al., 2016](https://arxiv.org/abs/1611.07004) (pix2pix) : PatchGAN, section 3.2.2 et tableau 3.
+- [From autoencoder to beta‑VAE](https://lilianweng.github.io/posts/2018-08-12-vae/), de Lilian Weng.

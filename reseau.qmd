@@ -1,0 +1,492 @@
+---
+title: "Le réseau"
+description: "Le débruiteur prédit, à partir d'un état bruité et de son timestep, un bruit de mêmes dimensions. Le U‑Net combine pour cela plusieurs résolutions, reliées par des skip connections. DiT remplace cette hiérarchie par un transformer sur des patchs, dont la qualité augmente avec le calcul."
+page: reseau
+racine: ""
+repo: [ddpm/u_net.py, dit/DiT.py, dit/dit_block.py, dit/patch_embedding.py]
+papier: [{ nom: "U‑Net, 2015", url: "https://arxiv.org/abs/1505.04597" }, { nom: "DDPM, 2020", url: "https://arxiv.org/abs/2006.11239" }, { nom: "DiT, 2022", url: "https://arxiv.org/abs/2212.09748" }]
+---
+
+## U‑Net {#unet n="5" grand="1"}
+
+{{< figure niveaux "Le principe du U‑Net, avec des moyennes locales à la place des couches apprises. Quand la résolution baisse, le bruit se moyenne et la composition de l'image apparaît. En jaune, une même région de 4×4 pixels : une seule valeur en 8×8, mais seize dans le bruit à prédire, un détail que transmettent les skip connections, en tirets." >}}
+
+::: pourquoi
+- **Le problème.** Le débruiteur prédit un bruit de même dimension que son entrée : il lui faut le contexte de l'image entière et une précision au pixel. Une self-attention entre tous les pixels a un coût proportionnel au carré de leur nombre, trop élevé à pleine résolution.
+- **L'idée.** Un encodeur convolutif réduit la résolution, ce qui élargit la région dont dépend chaque valeur, puis un décodeur la restaure. Des skip connections transmettent au décodeur le détail que la réduction fait perdre.
+- **Ce qu'on y gagne.** Le réseau tient compte de l'image entière sans attention à pleine résolution : en 8×8 plutôt qu'en 32×32, une self-attention compare 256 fois moins de paires. Un seul réseau, modulé par le timestep, traite tous les niveaux de bruit.
+:::
+
+### Ce que le réseau doit calculer
+
+Le débruiteur est une fonction $\varepsilon_\theta(x_t,t)$. Il reçoit un état bruité $x_t\in\mathbb R^{C\times H\times W}$ et son timestep $t$, et rend une estimation du bruit, de même forme que $x_t$. Son optimum est $\varepsilon^\star(x_t,t)=\mathbb E[\varepsilon\mid x_t]$ ([proposition 1.11](debruiter.html#esperance-conditionnelle)). Comme $x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon$, il s'écrit
+
+$$\varepsilon^\star(x_t,t)=\frac{x_t-\sqrt{\bar\alpha_t}\;\mathbb E[x_0\mid x_t]}{\sqrt{1-\bar\alpha_t}}$$
+
+Les deux termes du numérateur demandent deux choses différentes.
+
+- **L'image estimée, $\mathbb E[x_0\mid x_t]$, demande du contexte.** À fort bruit, un pixel seul ne renseigne presque pas sur l'image. Or moyenner $n$ pixels de même valeur divise la variance du bruit par $n$. Pour que le signal ait la même puissance que le bruit, avec le schedule de DDPM et des données de variance 1, il faut en moyenner 12 à $t=500$, et 300, soit une région de 17×17, à $t=750$. La région à prendre en compte s'étend donc quand le bruit augmente.
+- **L'état $x_t$ demande du détail.** Son bruit est tiré indépendamment en chaque pixel : il ne se déduit pas des pixels voisins, et la sortie doit le reproduire au pixel près.
+
+Le U‑Net, conçu en 2015 pour segmenter des images biomédicales, offre un chemin à chacun des deux : les basses résolutions pour le contexte, les skip connections pour le détail.
+
+### L'encodeur, le bottleneck et le décodeur
+
+Une première convolution transforme l'image en *features*, des cartes de $H\times W$ valeurs, une par canal. **L'encodeur** en divise la hauteur et la largeur par deux à chaque DownBlock. **Le bottleneck** opère à la plus basse résolution, où une self-attention relie toutes les positions entre elles. **Le décodeur** restaure la résolution, un UpBlock par DownBlock, et reçoit des features de l'encodeur par les skip connections. Tous sont construits avec la même unité à deux convolutions, le ResNet block, décrite plus bas.
+
+{{< schema unet "Pour MNIST en 32×32, 7,68 millions de paramètres. Sous chaque bloc, les dimensions de ses features : canaux, hauteur, largeur. En vert, les changements de résolution : dans le texte, chacun fait partie du DownBlock qui le précède ou de l'UpBlock qui le suit." >}}
+
+**Réduire la résolution élargit le champ réceptif**, la région de l'entrée dont dépend une valeur.
+
+::: {.proposition #champ-receptif}
+**Proposition 3.1 (champ réceptif).** Soit une suite de $n$ convolutions, de noyaux $k_1,\dots,k_n$ et de pas $s_1,\dots,s_n$, avec $s_i\le k_i$. Alors le champ réceptif d'une valeur de sortie est un carré de côté
+
+$$R_n=1+\sum_{i=1}^{n}(k_i-1)\prod_{j<i}s_j$$
+:::
+
+::: {.preuve #preuve-champ-receptif titre="Démonstration de la proposition 3.1, et application au réseau" idee="On remonte couche par couche. Après des réductions, deux valeurs voisines sont plus éloignées dans l'image : chaque noyau couvre alors plus de pixels."}
+On raisonne en une dimension. Notons $J_i=\prod_{j\le i}s_j$ la distance, en pixels de l'entrée, entre les centres de deux valeurs voisines de la couche $i$, avec $J_0=1$ et $R_0=1$. Une valeur de la couche $i$ dépend de $k_i$ valeurs voisines de la couche $i-1$. Chacune couvre $R_{i-1}$ pixels, et leurs centres sont espacés de $J_{i-1}$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $R_i$ | $=R_{i-1}+(k_i-1)\,J_{i-1}$ | du premier au dernier des $k_i$ intervalles |
+| $R_i$ | $\ge J_{i-1}+(s_i-1)\,J_{i-1}=J_i$ | si $R_{i-1}\ge J_{i-1}$, car $k_i\ge s_i$ |
+| $R_n$ | $=1+\sum_{i=1}^{n}(k_i-1)\,J_{i-1}$ | on somme, avec $R_0=1$ |
+:::
+
+La deuxième ligne montre par récurrence que $R_i\ge J_i$ : les intervalles se touchent ou se recouvrent, et leur réunion est bien un intervalle.
+
+**Dans mon réseau,** la self-attention et la GroupNorm font déjà dépendre chaque valeur de toutes les positions. En ne comptant que les convolutions :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| première conv et DownBlock 1 | $1+3\cdot2+3=10$ | trois conv 3×3, puis la réduction 4×4, avec $J=1$ |
+| DownBlock 2 | $10+2\cdot2\cdot2+3\cdot2=24$ | deux conv 3×3, puis la réduction, avec $J=2$ |
+| Bottleneck | $24+4\cdot2\cdot4=56$ | quatre conv 3×3, avec $J=4$ |
+| sans réduction | $1+9\cdot2=19$ | les neuf mêmes conv 3×3 |
+:::
+:::
+
+Une convolution 3×3 élargit donc le champ réceptif de 2 pixels à pleine résolution, de 4 après une réduction et de 8 après deux. Neuf de ces convolutions à résolution constante couvrent 19 pixels de côté. Les neuf mêmes, réparties sur les trois résolutions du réseau, en couvrent 56 avec les deux réductions 4×4, plus que l'image. Le nombre de canaux double à chaque réduction, car une position décrit alors une région quatre fois plus grande.
+
+::: {.aparte titre="L'algorithme du réseau entier, son code et les dimensions de chaque bloc"}
+::::: cote
+:::: {}
+::: algo
+**Algorithme 5 : une évaluation du U‑Net**
+
+1. $t_{emb}=\mathrm{MLP}(\mathrm{emb}(t))$, $\ h=\mathrm{Conv}(x_t)$
+2. **pour** chaque étage de l'encodeur **faire**
+3. [$h=\mathrm{ResNet}(h,t_{emb})$]{.dans}
+4. [empiler $h$, puis réduire sa résolution]{.dans}
+5. **fin pour**
+6. $h=\mathrm{Bottleneck}(h,t_{emb})$
+7. **pour** chaque étage du décodeur **faire**
+8. [agrandir $h$, et dépiler $s$]{.dans}
+9. [$h=\mathrm{ResNet}([h;s],t_{emb})$]{.dans}
+10. **fin pour**
+11. **renvoyer** $\mathrm{Conv}(h)$
+:::
+::::
+:::: {}
+{{< code ddpm/u_net.py 183-202 >}}
+::::
+:::::
+
+Les skip connections forment une pile : la dernière rangée est la première reprise, ce qui fait correspondre les résolutions.
+
+::: tableau
+| Bloc | Entrée | Sortie | Skip connection | Paramètres |
+|:--|:--|:--|:--|--:|
+| Première convolution | 1×32×32 | 64×32×32 | | 640 |
+| DownBlock 1 | 64×32×32 | 128×16×16 | envoie 128×32×32 | 508 928 |
+| DownBlock 2 | 128×16×16 | 256×8×8 | envoie 256×16×16 | 2 000 896 |
+| Bottleneck | 256×8×8 | 256×8×8 | | 2 692 096 |
+| UpBlock 1 | 256×8×8 | 128×16×16 | reçoit 256×16×16 | 1 869 824 |
+| UpBlock 2 | 128×16×16 | 64×32×32 | reçoit 128×32×32 | 472 064 |
+| Sortie | 64×32×32 | 1×32×32 | | 705 |
+| MLP du timestep | 128 | 128 | | 131 712 |
+:::
+:::
+
+### Les skip connections {#skips}
+
+Une skip connection transmet au décodeur les features de l'encodeur, prises juste avant une réduction. L'UpBlock de même résolution les concatène aux siennes, sur l'axe des canaux :
+
+{{< zoom unet:u0>upblock "Dans l'ordre, la convolution transposée double la résolution, $\Vert$ concatène la skip connection sur les canaux, et le ResNet block ramène $2C_{in}$ canaux à $C_{out}$." >}}
+
+Le décodeur dispose ainsi de deux sources : ses propres features $h$, qui portent le contexte, et celles de l'encodeur $s$, qui portent le détail. La première convolution après la concaténation apprend des poids distincts pour chacune, $W\,[h;s]=W_h\,h+W_s\,s$. Une addition, $W(h+s)$, imposerait les mêmes poids aux deux.
+
+**Sans skip connections, tout le détail devrait passer par le bottleneck**, où il n'est plus localisé : une position y représente 4×4 pixels, donc seize valeurs de bruit indépendantes. Avec 16 384 valeurs pour 1 024 pixels, le bottleneck pourrait en principe coder ce détail dans ses canaux, mais le réseau devrait apprendre à y faire passer chaque pixel sans perte. Dans un [essai sur MNIST](#ablations), les retirer augmente l'erreur de 16 %. Elles donnent aussi au gradient un chemin court vers les premières couches.
+
+::: {.aparte titre="Le code de l'UpBlock, et l'intérieur du DownBlock et du bottleneck"}
+{{< code ddpm/u_net.py 120-128 >}}
+
+{{< zoom unet:d0>downblock "La skip connection est prélevée **avant** la réduction, à la résolution la plus fine de l'étage. La réduction est une convolution de pas 2, donc apprise." >}}
+
+{{< code ddpm/u_net.py 78-86 >}}
+
+{{< zoom unet:mid>bottleneck "La self-attention y porte sur 8×8 = 64 positions." >}}
+:::
+
+### Le time embedding {#time-embedding}
+
+**Le timestep est une seconde entrée du réseau**, car les mêmes poids servent à tous les niveaux de bruit et $\varepsilon^\star$ dépend explicitement de $t$ : c'est l'écart $x_t-\sqrt{\bar\alpha_t}\,\mathbb E[x_0\mid x_t]$, multiplié par $1/\sqrt{1-\bar\alpha_t}$. Ce facteur vaut 100 à $t=1$, 23 à $t=10$, 3 à $t=100$ et 1 à $t=1000$. Sans $t$, le réseau devrait l'estimer à partir de $x_t$.
+
+**DDPM l'encode par des sinusoïdes**, comme le transformer encode les positions, car un nombre seul convient mal. L'entier $t$ atteint 1000, quand les activations du réseau sont de l'ordre de 1. Divisé par 1000, il est à la bonne échelle, mais deux timesteps voisins ne diffèrent plus que de 0,001, et un MLP apprend difficilement une fonction qui varie vite avec son entrée ([Tancik et al., 2020](https://arxiv.org/abs/2006.10739)).
+
+:::: {.proposition #prop-temps}
+**Proposition 3.2 (time embedding).** Soit $d$ un entier pair et $\omega_i=10000^{-i/(d/2-1)}$, pour $0\le i<d/2$. On pose
+
+::: cle
+$$\mathrm{emb}(t)=\big[\sin(\omega_it),\ \cos(\omega_it)\big]_{0\le i<d/2}\in\mathbb R^{d}$$
+:::
+
+Alors, pour tous $t$ et $t'$, $\displaystyle\mathrm{emb}(t)^\top\mathrm{emb}(t')=\sum_{i=0}^{d/2-1}\cos\big(\omega_i(t-t')\big)$. En particulier, $\lVert\mathrm{emb}(t)\rVert^2=\frac d2$.
+::::
+
+::: {.preuve #preuve-temps titre="Démonstration de la proposition 3.2" idee="On regroupe chaque sinus avec le cosinus de même fréquence : la formule d'addition ne laisse que l'écart entre les deux timesteps."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathrm{emb}(t)^\top\mathrm{emb}(t')$ | $=\sum_{i}\big[\sin(\omega_it)\sin(\omega_it')+\cos(\omega_it)\cos(\omega_it')\big]$ | produit scalaire |
+| | $=\sum_{i}\cos\big(\omega_i(t-t')\big)$ | $\cos(a-b)=\cos a\cos b+\sin a\sin b$ |
+| $\lVert\mathrm{emb}(t)\rVert^2$ | $=\sum_{i}\cos 0=\dfrac d2$ | $t'=t$ |
+:::
+:::
+
+L'embedding est donc de norme constante, et la similarité entre deux timesteps ne dépend que de leur écart. Avec $d=128$, la similarité cosinus vaut 0,97 entre deux timesteps voisins, 0,67 à un écart de 10 et 0,22 à un écart de 500. Les fréquences décroissent de 1 à 1/10000 : les plus élevées distinguent deux timesteps voisins, les plus basses situent $t$ dans l'intervalle entier. Un MLP à deux couches transforme ce vecteur en $t_{emb}\in\mathbb R^{128}$, transmis à tous les ResNet blocks.
+
+::: {.aparte titre="Les 128 valeurs de l'embedding, pour les mille timesteps"}
+{{< figure temps "Chaque colonne est l'embedding d'un timestep, de 0 à 999 ; chaque ligne est une fréquence. Dans chaque moitié, les fréquences élevées, en haut, changent d'une colonne à l'autre ; les basses, en bas, varient lentement sur tout l'intervalle." >}}
+:::
+
+### Le ResNet block, modulé par le timestep
+
+Le ResNet block est l'unité de l'encodeur, du bottleneck et du décodeur. Il transforme des features $x$ de dimensions $C_{in}\times H\times W$ en $C_{out}\times H\times W$, en tenant compte de $t_{emb}$ :
+
+::: cle
+$$h=\mathrm{Conv}\big(\mathrm{SiLU}(\mathrm{GN}(x))\big)+\mathrm{Linear}\big(\mathrm{SiLU}(t_{emb})\big),\qquad y=\mathrm{Conv}\big(\mathrm{SiLU}(\mathrm{GN}(h))\big)+x$$
+:::
+
+{{< zoom downblock:r>resblock "Deux fois normalisation, activation, convolution, avec une connexion résiduelle autour de l'ensemble. Le timestep intervient entre les deux convolutions." >}}
+
+- **GN, la GroupNorm**, ramène les activations de chaque image à une moyenne nulle et une variance de 1, par groupes de canaux. La BatchNorm calculerait ces statistiques sur tout le batch, donc sur des images de niveaux de bruit différents : la sortie de l'une dépendrait du timestep des autres.
+- **SiLU**, soit $x\,\sigma(x)$ avec $\sigma$ la sigmoïde, est une variante lisse de ReLU.
+- **Le timestep** est projeté en $C_{out}$ valeurs, une par canal, ajoutées à toutes les positions. DDPM se limite à ce décalage. La GroupNorm qui suit ne l'efface pas : elle retire la moyenne du groupe, et non celle de chaque canal. ADM, le U‑Net de [Dhariwal et Nichol (2021)](https://arxiv.org/abs/2105.05233), prédit une échelle $\gamma$ et un décalage $\beta$, soit $\gamma\,\mathrm{GN}(h)+\beta$, et génère de meilleures images. DiT reprend cette modulation.
+- **La connexion résiduelle** ajoute l'entrée $x$ à la sortie. Le bloc n'apprend qu'une correction, et le gradient atteint l'entrée sans traverser les convolutions. Si $C_{in}\ne C_{out}$, une convolution 1×1 amène $x$ au bon nombre de canaux.
+
+{{< code ddpm/u_net.py 42-47 >}}
+
+::: {.aparte titre="La formule de GroupNorm, comparée à BatchNorm"}
+L'activation $h$ a la forme $C\times H\times W$. Les $C$ canaux sont répartis en $G$ groupes. Pour chaque image et chaque groupe $g$, on calcule la moyenne $\mu_g$ et l'écart‑type $\sigma_g$ des $\frac CG\cdot H\cdot W$ valeurs, puis
+
+$$\hat h_c=\gamma_c\,\frac{h_c-\mu_g}{\sigma_g}+\delta_c$$
+
+où l'échelle $\gamma_c$ et le décalage $\delta_c$ sont appris, un par canal. Mon code prend $G=8$, les grands modèles 32. Dans ADM, cette échelle et ce décalage sont calculés à partir du timestep et de la classe : sur ImageNet 128×128, la [FID](debruiter.html#fid), une distance entre images réelles et générées, est de 13,1, contre 15,1 avec une simple addition.
+
+La GroupNorm ne dépend pas de la taille du batch, souvent petite quand le modèle est grand. Avec 2 images par carte, une ResNet‑50 fait 24,1 % d'erreur sur ImageNet avec GroupNorm, contre 34,7 % avec BatchNorm ; avec 32 images, BatchNorm reprend l'avantage, 23,6 % contre 24,1 % ([Wu et He, 2018](https://arxiv.org/abs/1803.08494)).
+:::
+
+::: {.aparte titre="Initialiser à zéro la dernière convolution de chaque bloc"}
+Les U‑Net de DDPM, d'ADM et de Stable Diffusion initialisent à zéro la seconde convolution de chaque ResNet block et la convolution de sortie. Chaque bloc commence donc par l'identité, ou par la seule convolution 1×1 si les canaux changent, et le premier bruit prédit est nul. L'intérêt de ce départ, et la preuve que le réseau apprend malgré tout, sont donnés pour DiT avec la [proposition 3.7](#init-zero) : le mécanisme est le même. Mon U‑Net conditionné par un texte, [`UNetText`](stable-diffusion.html#sd), procède ainsi :
+
+{{< code stable_diffusion/text2img/u_net_text.py 18-22 >}}
+:::
+
+### La self-attention, réservée aux basses résolutions
+
+Une convolution combine des positions voisines, avec les mêmes poids partout. La self-attention relie toutes les positions entre elles, avec des poids calculés à partir du contenu. Les features y sont dépliées en $N=HW$ *tokens*, un par position.
+
+:::: {.definition #self-attention}
+**Définition 3.3 (self-attention).** Soit $h\in\mathbb R^{N\times C}$ une suite de $N$ tokens de dimension $C$, et $W_Q,W_K,W_V\in\mathbb R^{C\times d}$ trois matrices apprises. On pose $Q=hW_Q$, $K=hW_K$ et $V=hW_V$. La self-attention rend
+
+::: cle
+$$\mathrm{Attention}(h)=\mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt d}\right)V\in\mathbb R^{N\times d}$$
+:::
+
+où le softmax est appliqué à chaque ligne.
+::::
+
+Chaque token a donc une requête (*query*), une clé (*key*) et une valeur (*value*). Le coefficient $(i,j)$ de $QK^\top$ compare la requête du token $i$ à la clé du token $j$. Le softmax en fait des poids positifs de somme 1, et la sortie du token $i$ est la moyenne des valeurs, pondérée par ces poids. La division par $\sqrt d$ maintient la variance des scores à 1 ; la page [Contrôle](controle.html#racine-de-d) le démontre. Un softmax ne donne à chaque token qu'une seule moyenne : on répartit donc les canaux sur plusieurs *têtes*, chacune avec ses projections et ses poids, et une matrice $W_O$ recombine leurs sorties.
+
+::: {.proposition #cout-attention}
+**Proposition 3.4 (coût de la self-attention).** Soit $N$ tokens de dimension $C$, et une self-attention à $m$ têtes de dimension $d=C/m$. Alors elle demande $4NC^2+2N^2C$ multiplications, softmax non compris, et ses matrices de poids ont $mN^2$ coefficients. Une convolution 3×3 de $C$ vers $C$ canaux demande $9NC^2$ multiplications.
+:::
+
+::: {.preuve #preuve-cout titre="Démonstration de la proposition 3.4" idee="Les projections traitent chaque token séparément, donc en $N$. Seuls les scores et la moyenne des valeurs portent sur des paires, donc en $N^2$."}
+::: calcul
+| | | |
+|--:|:--|:--|
+| projections | $4\,N\,C^2$ | $W_Q$, $W_K$, $W_V$ et $W_O$, toutes têtes réunies : quatre matrices $C\times C$ |
+| scores $QK^\top$ | $m\,N^2\,\frac Cm=N^2C$ | un produit scalaire de dimension $C/m$ par paire et par tête |
+| moyenne des valeurs | $m\,N^2\,\frac Cm=N^2C$ | chaque sortie combine $N$ valeurs de dimension $C/m$ |
+| convolution 3×3 | $9\,N\,C^2$ | $9C$ entrées pour chacune des $NC$ sorties |
+:::
+:::
+
+Une image de côté $c$ a $N=c^2$ positions : le second terme croît donc comme $c^4$.
+
+::: tableau
+| Résolution | Tokens $N$ | Paires $N^2$ | Self-attention | Convolution 3×3 |
+|:--|--:|--:|--:|--:|
+| 8×8, $C=256$ | 64 | 4 096 | 19 M | 38 M |
+| 16×16, $C=256$ | 256 | 65 536 | 101 M | 151 M |
+| 32×32, $C=128$ | 1 024 | 1 048 576 | 336 M | 151 M |
+| 512×512, $C=128$ | 262 144 | 68,7 milliards | 17,6 T | 38,7 G |
+:::
+
+Les deux dernières colonnes comptent les multiplications par image, en millions (M), milliards (G) ou milliers de milliards (T). À 8×8, l'attention coûte la moitié d'une convolution. À 512×512, la matrice de poids d'une seule tête occuperait 275 Go en float32. On place donc l'attention aux basses résolutions : au bottleneck dans mon réseau, à 16×16 dans DDPM, à 32×32, 16×16 et 8×8 dans ADM.
+
+::: {.aparte titre="Le bloc d'attention du bottleneck et son code"}
+{{< zoom bottleneck:a>attnblock "Q, K et V viennent des mêmes features. Le calcul est réparti sur quatre têtes, chacune avec ses projections de dimension $d=C/4$ ; $W_O$ recombine leurs sorties." >}}
+
+{{< code ddpm/u_net.py 55-61 >}}
+:::
+
+::: {.aparte #ablations titre="Ablations : l'erreur quand on modifie un seul composant"}
+On modifie un seul composant à la fois dans un U‑Net réduit : 0,5 million de paramètres, MNIST en 16×16, 500 itérations d'entraînement, trois initialisations. L'erreur est l'erreur quadratique moyenne sur le bruit, pour des images jamais vues.
+
+::: tableau
+| Modification | Erreur | Écart |
+|:--|--:|:--|
+| Aucune, le modèle complet | 0,056 | |
+| Sans skip connections | 0,065 | **+16 %** |
+| $t$ brut, de 0 à 999 | 0,065 | **+16 %** |
+| BatchNorm au lieu de GroupNorm | 0,062 | **+10 %**, et +54 % à $t=10$ |
+| Sans timestep | 0,060 | **+7 %** |
+| Convolution de sortie initialisée à zéro | 0,053 | **−5 %** |
+| $t/1000$, addition au lieu de concaténation, ou sans attention | 0,055 à 0,056 | non concluant |
+:::
+
+La dernière ligne montre les limites de l'essai, pas l'inutilité de ces composants : une image de 16×16 tient dans le champ réceptif des convolutions, et un entraînement aussi court ne départage pas les encodages de $t$. Sans timestep, l'erreur augmente peu, car le niveau de bruit s'estime en partie à partir de $x_t$.
+:::
+
+::: {.aparte titre="Ce qui change dans le U‑Net de Stable Diffusion"}
+- **Plus de blocs** : deux ResNet blocks par étage dans l'encodeur et trois dans le décodeur, un seul ici.
+- **Plus de skip connections** : une par ResNet block, une par réduction et une après la première convolution, soit douze au total, contre une par étage.
+- **Un agrandissement par plus proche voisin, puis une convolution 3×3.** Une convolution transposée peut laisser un motif en damier.
+- **Une initialisation à zéro**, décrite plus haut, et l'[EMA](debruiter.html#ema) des poids pour générer.
+
+Mon [`UNetText`](stable-diffusion.html#sd) reprend ces quatre points.
+:::
+
+## DiT {#dit n="6" grand="1"}
+
+{{< figure patchs "L'entrée $z_t$, une version compressée et bruitée de l'image, est découpée en patchs, et chaque patch devient un token. Une ligne est un token : dans chaque bloc, l'attention mélange les lignes, puis le MLP les traite une par une. En jaune, un même token du début à la fin ; l'attention n'est dessinée que pour lui." >}}
+
+::: pourquoi
+- **Le problème.** Le U‑Net repose sur des choix propres aux réseaux convolutifs : étages de résolution, skip connections, attention à certains étages seulement. Rien n'établit que la diffusion en ait besoin, ni quelle dimension agrandir pour gagner en qualité.
+- **L'idée.** Découper l'entrée en patchs, et traiter la suite obtenue par des blocs transformer identiques, à résolution constante. Le timestep et la classe modulent chaque bloc par adaLN‑Zero : une échelle, un décalage et une porte par couche.
+- **Ce qu'on y gagne.** La qualité suit le calcul investi : du plus petit au plus grand modèle à patchs de 2×2, DiT‑S/2 et DiT‑XL/2, vingt fois plus d'opérations font passer la [FID](debruiter.html#fid) de 68 à 19. SD3 et FLUX reprennent cette architecture.
+:::
+
+### Du latent bruité au bruit prédit
+
+Un DiT ([Peebles et Xie, 2022](https://arxiv.org/abs/2212.09748)) calcule la même fonction que le U‑Net : il reçoit un état bruité et un timestep, et rend un bruit de même forme. Son entrée n'est pas une image mais un *latent* $z_t\in\mathbb R^{4\times H\times W}$, une représentation de l'image à plus basse résolution, produite par un autoencodeur que présente la [page suivante](latent.html). Le modèle reçoit aussi une classe $y$, car il est entraîné sur ImageNet.
+
+{{< schema dit "Celui de mon repo : 4 blocs, dimension $D=256$, 8 têtes. Le latent 4×8×8 est découpé en patchs de 1×1, soit 64 tokens." >}}
+
+**DiT se passe de skip connections**, car il ne réduit jamais la résolution : chaque token correspond au même patch de la première à la dernière couche. Il a aussi plus de composantes que son patch n'a de valeurs : 1152 contre 16, dans DiT‑XL/2. Les connexions résiduelles peuvent donc transmettre le détail d'un bloc à l'autre, et l'attention donne à chaque token le contexte de l'image entière dès le premier bloc.
+
+### Patchify : du latent aux tokens
+
+**Un token par patch.** Le latent est découpé en patchs de $p\times p$ sans recouvrement, et une même couche linéaire projette chacun vers $\mathbb R^D$. Une convolution de noyau $p$ et de pas $p$ fait les deux à la fois. La taille de patch fixe la longueur de la suite, $N=HW/p^2$, donc le coût de chaque bloc. Par la [proposition 3.4](#cout-attention), et avec un MLP de largeur $4D$, un bloc demande, en nombre de multiplications,
+
+::: cle
+$$\underbrace{4ND^2+2N^2D}_{\text{attention}}+\underbrace{8ND^2}_{\text{MLP}}=12\,ND^2\Big(1+\frac{N}{6D}\Big)$$
+:::
+
+Pour DiT‑XL/2, $N=256$ et $D=1152$ : le terme en $N^2$ ne représente que 4 % du total. À ces longueurs, le coût est donc proportionnel à $N$, et diviser $p$ par deux le multiplie par quatre :
+
+::: tableau
+| Patch | Tokens $N$ | Gflops | Paramètres | FID ↓ |
+|:--|--:|--:|--:|--:|
+| 8×8 | 16 | 7,39 | 676 M | 106,41 |
+| 4×4 | 64 | 29,05 | 675 M | 43,01 |
+| 2×2 | 256 | 118,64 | 675 M | **19,47** |
+:::
+
+Ces mesures portent sur DiT‑XL et un latent 4×32×32 ; les Gflops sont ici des milliards de multiplications. Le nombre de paramètres ne change presque pas, car seules la première et la dernière projection dépendent de $p$.
+
+**L'attention ne connaît pas la position des tokens.** Permuter les tokens en entrée ne fait que permuter la sortie.
+
+::: {.proposition #equivariance}
+**Proposition 3.5 (équivariance par permutation).** Soit $F$ un bloc transformer, composé d'une self-attention et d'opérations appliquées séparément à chaque token, avec les mêmes poids : MLP, LayerNorm, modulation. Soit $P\in\mathbb R^{N\times N}$ une matrice de permutation. Alors $F(Ph)=P\,F(h)$ pour tout $h\in\mathbb R^{N\times D}$.
+:::
+
+::: {.preuve #preuve-equivariance titre="Démonstration de la proposition 3.5" idee="Permuter les tokens permute les lignes de $Q$, $K$ et $V$. Le softmax permute donc ses lignes et ses colonnes, et la permutation des colonnes s'annule avec celle de $V$."}
+Pour les tokens $Ph$, les requêtes, clés et valeurs sont $PhW_Q=PQ$, $PK$ et $PV$.
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| $\mathrm{Attention}(Ph)$ | $=\mathrm{softmax}\!\Big(\dfrac{PQK^\top P^\top}{\sqrt d}\Big)PV$ | définition 3.3 |
+| | $=P\,\mathrm{softmax}\!\Big(\dfrac{QK^\top}{\sqrt d}\Big)P^\top P\,V$ | le softmax agit ligne par ligne, sans dépendre de l'ordre des colonnes |
+| | $=P\,\mathrm{Attention}(h)$ | $P^\top P=I$ |
+:::
+
+Une opération appliquée séparément à chaque token, avec les mêmes poids, commute avec $P$. Une composition ou une somme de fonctions qui commutent avec $P$ commute aussi avec $P$ : c'est le cas du bloc entier.
+:::
+
+Sans autre information, un DiT ne distinguerait donc pas deux latents formés des mêmes patchs, rangés autrement. On ajoute à chaque token un vecteur sinusoïdal fixe, dont une moitié code la ligne du patch et l'autre sa colonne.
+
+::: {.aparte titre="Le code de patchify et du position embedding"}
+{{< zoom dit:p>patchify "La convolution projette chaque patch vers $D=256$ canaux, puis la grille est aplatie en une suite de $N$ tokens." >}}
+
+{{< code dit/patch_embedding.py 68-76 >}}
+
+{{< code dit/patch_embedding.py 21-25 >}}
+:::
+
+### Le bloc adaLN‑Zero
+
+Le timestep et la classe sont deux conditions globales : elles valent pour tous les tokens. Chacune est représentée par un vecteur, et l'on en fait la somme, $c=t_{emb}+y_{emb}\in\mathbb R^D$.
+
+Une LayerNorm ordinaire ramène chaque token à une moyenne nulle et une variance de 1, puis lui applique une échelle et un décalage appris, les mêmes pour toutes les entrées. Dans une *adaptive LayerNorm* (adaLN), cette échelle et ce décalage sont calculés à partir de $c$. adaLN‑Zero y ajoute une porte (*gate*), qui multiplie la sortie de chaque couche avant la connexion résiduelle.
+
+:::: {.definition #adaln-zero}
+**Définition 3.6 (bloc adaLN‑Zero).** Soit $h\in\mathbb R^{N\times D}$ une suite de tokens et $c\in\mathbb R^D$ une condition. On note LN la LayerNorm sans échelle ni décalage appris, et MSA la self-attention à plusieurs têtes. Une couche linéaire, initialisée à zéro, calcule six vecteurs de $\mathbb R^D$, et le bloc met $h$ à jour deux fois :
+
+::: cle
+$$(\gamma_1,\beta_1,\alpha_1,\gamma_2,\beta_2,\alpha_2)=\mathrm{Linear}(\mathrm{SiLU}(c))$$
+
+$$h\leftarrow h+\alpha_1\,\mathrm{MSA}\big((1+\gamma_1)\,\mathrm{LN}(h)+\beta_1\big)$$
+
+$$h\leftarrow h+\alpha_2\,\mathrm{MLP}\big((1+\gamma_2)\,\mathrm{LN}(h)+\beta_2\big)$$
+:::
+
+où les produits par $\alpha$ et $1+\gamma$ se font coordonnée par coordonnée, de la même façon pour tous les tokens. Ces $\alpha$ et $\beta$, notations de l'article, n'ont pas de rapport avec ceux du noise schedule.
+::::
+
+{{< zoom dit:b>ditblock "En haut, un bloc transformer ordinaire, avec ses deux couches et leurs connexions résiduelles. En bas, la couche linéaire qui tire de $c$ les six vecteurs de modulation." >}}
+
+« Zero » désigne l'initialisation. L'échelle s'écrit $1+\gamma$ pour que $\gamma=0$ laisse passer le signal normalisé inchangé, et une porte nulle annule sa couche.
+
+::: {.proposition #init-zero}
+**Proposition 3.7 (initialisation à zéro).** Soit un DiT dont sont initialisées à zéro les couches linéaires qui calculent $\gamma$, $\beta$ et $\alpha$, ainsi que la projection finale.
+
+(i) À l'initialisation, chaque bloc est l'identité, et le bruit prédit est nul.
+
+(ii) Au premier pas de gradient, seule la projection finale est modifiée. Au deuxième s'y ajoutent les portes $\alpha$, la modulation de la couche finale et patchify. Au troisième, tous les paramètres reçoivent un gradient, en général non nul.
+:::
+
+::: {.preuve #preuve-init-zero titre="Démonstration de la proposition 3.7" idee="Le gradient d'une porte est multiplié par la sortie de sa couche, qui n'est pas nulle. Celui de la couche est multiplié par la porte, qui l'est encore."}
+**1. Le point (i).** Si $\alpha_1=\alpha_2=0$, les deux mises à jour de la définition 3.6 donnent $h\leftarrow h$. La projection finale est nulle, donc la sortie aussi.
+
+**2. La projection finale bloque d'abord le gradient.** Notons $W_f$ sa matrice, $\tilde h$ son entrée et $g_f$ le gradient de la perte par rapport à sa sortie. Le gradient de $W_f$ est le produit de $g_f$ et de $\tilde h$, en général non nul. Celui de $\tilde h$ est $g_fW_f^\top=0$ : rien n'est transmis en amont. Au premier pas, seule la projection finale change.
+
+**3. Les portes s'ouvrent.** Au deuxième pas, $W_f\ne0$. Les blocs sont encore l'identité, donc le gradient $g$ traverse les connexions résiduelles jusqu'à patchify. Pour une mise à jour $h\leftarrow h+\alpha\,u$, où $u$ est la sortie de la couche, on obtient par dérivation :
+
+::: calcul
+| | | |
+|--:|:--|:--|
+| gradient de $\alpha$ | $=\sum_{n=1}^{N}g_n\odot u_n$ | en général non nul : $\alpha$ peut changer |
+| gradient de $u$ | $=\alpha\odot g=0$ | rien pour les poids de la couche, ni pour $\gamma$ et $\beta$ |
+| gradient de $c$ | $=0$ | les poids de la couche linéaire de modulation sont encore nuls |
+:::
+
+**4. Tout le réseau apprend.** Au troisième pas, $\alpha\ne0$ : les poids des couches, $\gamma$ et $\beta$ reçoivent un gradient. La couche de modulation n'est plus nulle, donc $c$ aussi, et avec lui les embeddings du timestep et de la classe. Ces trois étapes se vérifient sur mon DiT, en relevant les gradients à chaque pas.
+:::
+
+Au départ, la suite des blocs est donc l'identité, quel que soit leur nombre, et chaque couche intervient à mesure qu'elle réduit la perte. Le bruit prédit est nul, ce qui est la meilleure prédiction constante, puisque le bruit est centré : la perte par pixel part de $\mathbb E[\varepsilon^2]=1$, sans la variance qu'y ajouterait une sortie aléatoire.
+
+::::: cote
+:::: {}
+::: algo
+**Algorithme 6 : une évaluation du DiT**
+
+1. $c=t_{emb}+y_{emb}$
+2. $h=\mathrm{patchify}(z_t)+\text{positions}$
+3. **pour** chaque bloc **faire**
+4. [$(\gamma_1,\dots,\alpha_2)=\mathrm{Linear}(\mathrm{SiLU}(c))$]{.dans}
+5. [$h=h+\alpha_1\,\mathrm{MSA}\big((1+\gamma_1)\mathrm{LN}(h)+\beta_1\big)$]{.dans}
+6. [$h=h+\alpha_2\,\mathrm{MLP}\big((1+\gamma_2)\mathrm{LN}(h)+\beta_2\big)$]{.dans}
+7. **fin pour**
+8. **renvoyer** $\mathrm{unpatchify}(\text{couche finale}(h,c))$
+:::
+::::
+:::: {}
+{{< code dit/dit_block.py 27-39 >}}
+::::
+:::::
+
+::: {.aparte titre="Du dernier bloc au bruit prédit : la couche finale et unpatchify"}
+La couche finale est une LayerNorm modulée par $c$, avec $\gamma$ et $\beta$ seulement, suivie d'une projection linéaire de chaque token vers $p\cdot p\cdot4$ valeurs, celles des 4 canaux du patch. Unpatchify n'a pas de paramètres : il réordonne ces valeurs.
+
+{{< zoom dit:f>ditfinal "Cette couche n'a pas de porte, car elle n'a pas de connexion résiduelle. Sa projection est initialisée à zéro : le premier bruit prédit est nul." >}}
+
+{{< code dit/patch_embedding.py 116-134 >}}
+:::
+
+### Pourquoi adaLN plutôt qu'une cross-attention
+
+**adaLN‑Zero donne la meilleure FID, pour le calcul le plus faible.** L'article compare quatre façons de conditionner le bloc, avec le même modèle XL/2 et le même entraînement :
+
+::: tableau
+| Variante | Principe | Gflops | FID ↓ |
+|:--|:--|--:|--:|
+| In-context | $t$ et $y$ deviennent deux tokens de plus dans la suite | 119,4 | 35,24 |
+| Cross-attention | une couche d'attention de plus, dont les clés et les valeurs viennent de $t$ et $y$ | 137,6 | 26,14 |
+| adaLN | 4 vecteurs : $\gamma$ et $\beta$ pour chaque couche | 118,6 | 25,21 |
+| **adaLN‑Zero** | 6 vecteurs, avec les portes $\alpha$ initialisées à zéro | 118,6 | **19,47** |
+:::
+
+adaLN applique la même modulation à tous les tokens, ce qui convient à une condition globale, pour un calcul négligeable. En in‑context, $t$ et $y$ n'agissent au contraire qu'à travers l'attention, où ils sont 2 tokens sur 258, et la FID est la plus haute. Une cross-attention permet à chaque token de lire une partie différente d'une séquence, mais celle-ci n'a ici que deux éléments : on paie 16 % de calcul en plus sans améliorer la FID. Les portes nulles au départ comptent davantage : sans elles, adaLN fait à peine mieux que la cross‑attention ; avec elles, la FID passe de 25 à 19. Un texte, dont chaque région de l'image lit des mots différents, demande en revanche une [cross-attention](controle.html#attention-croisee) ou la joint attention de [SD3](flots.html#mmdit).
+
+::: {.aparte titre="Les quatre variantes en schéma, et le coût d'adaLN en paramètres"}
+{{< schema dit-variantes "Les quatre variantes de l'article. Seul change le trajet de la condition, en violet. Mon repo implémente la dernière." >}}
+
+Le calcul d'adaLN est négligeable, pas ses paramètres : la modulation représente un tiers de chaque bloc, 394 752 sur 1 183 488 dans le mien, et les portes seules ajoutent 74 millions de paramètres à DiT‑XL. [PixArt‑α](https://arxiv.org/abs/2310.00426) calcule donc les six vecteurs une seule fois pour tous les blocs, chacun n'ajoutant qu'un décalage appris (adaLN‑single) : 611 millions de paramètres au lieu de 833.
+
+Le [code officiel](https://github.com/facebookresearch/DiT/blob/main/models.py) prédit aussi la variance de la transition inverse, d'où 8 canaux en sortie au lieu de 4, et génère avec l'[EMA](debruiter.html#ema) des poids.
+:::
+
+### La qualité suit le calcul
+
+**Le calcul prédit la qualité mieux que ne le fait le nombre de paramètres.** L'article entraîne douze modèles : quatre tailles, de DiT‑S (12 blocs, $D=384$) à DiT‑XL (28 blocs, $D=1152$), et trois tailles de patch, notées après la barre. La corrélation de la FID avec le logarithme du calcul est de −0,93 ; avec celui du nombre de paramètres, elle n'est que de −0,47.
+
+{{< figure gflops "Les douze modèles de l'article (tableau 4), par calcul ou par nombre de paramètres. Rangés par calcul, les points s'alignent. Rangés par paramètres, les trois modèles XL se superposent en abscisse, avec des FID de 19, 43 et 106." >}}
+
+On améliore donc la FID de deux façons : par un modèle plus grand, ou, à nombre de paramètres égal, par des patchs plus petits. Les patchs de 8 font exception : à calcul égal, une suite de 16 tokens est trop courte.
+
+::: {.aparte #repa titre="REPA : accélérer l'entraînement en alignant les features sur un encodeur de vision"}
+DiT converge lentement : l'entraînement de XL/2 dure 7 millions d'itérations. [REPA](https://arxiv.org/abs/2410.06940) part d'un constat : les features internes d'un DiT se rapprochent peu à peu de celles d'un encodeur de vision auto-supervisé comme DINOv2, sans les égaler. La méthode ajoute donc cet alignement à la perte.
+
+Un DINOv2 gelé calcule une feature $y_n$ par patch de l'image nette $x_0$. Les tokens $h_n$ du huitième bloc, calculés à partir de l'état bruité, sont projetés par un petit MLP $g$, et l'on maximise leur similarité cosinus avec $y_n$ :
+
+::: cle
+$$\mathcal L=\mathcal L_{diffusion}-\lambda\,\frac1N\sum_{n=1}^{N}\cos\big(y_n,\ g(h_n)\big),\qquad\lambda=0{,}5$$
+:::
+
+Les 20 blocs suivants ne sont pas contraints. Selon les auteurs, ils peuvent alors se consacrer aux hautes fréquences. Sans [guidance](controle.html#guidage), SiT‑XL/2, l'architecture de DiT entraînée à prédire une [vitesse](flots.html#flot), atteint une FID de 7,9 en 400 000 itérations, contre 8,3 en 7 millions sans REPA. Le coût est une évaluation de DINOv2 par image à l'entraînement, et rien à la génération.
+
+**Self‑Flow.** [Self‑Flow (2026)](https://arxiv.org/abs/2603.06507) remplace DINOv2 par l'[EMA](debruiter.html#ema) du modèle lui-même. Une partie des tokens est plus bruitée que les autres, et le réseau doit prédire les features que l'EMA calcule sur une entrée moins bruitée. Sur ImageNet, à 4 millions d'itérations, la FID est de 5,70, contre 5,89 avec REPA.
+
+**RAE.** Les [RAE (2025)](https://arxiv.org/abs/2510.11690) remplacent l'encodeur du [VAE](latent.html#vae) par un encodeur de vision gelé, et n'entraînent que le décodeur. Sur ImageNet 256×256, la FID descend à 1,13 avec guidance. Le latent a en contrepartie beaucoup plus de canaux, ce qui oblige à élargir le réseau et à décaler le noise schedule.
+:::
+
+### Les limites
+
+Une convolution suppose que les positions voisines sont liées ; un transformer doit l'apprendre des données. En classification, [ViT](https://arxiv.org/abs/2010.11929) ne dépasse les réseaux convolutifs qu'avec 14 à 300 millions d'images. Sur un petit jeu de données, le U‑Net reste donc un bon choix. L'autre limite est la longueur de la suite. En patchs de 2×2, une image 512×512 donnerait 65 536 tokens, contre 1 024 pour son latent 4×64×64. C'est pourquoi DiT s'applique à un latent.
+
+::: retenir
+- **U‑Net** : l'encodeur réduit la résolution, ce qui élargit le champ réceptif ; le décodeur la restaure ; les skip connections transmettent le détail, pixel par pixel.
+- **Self-attention** : $\mathrm{softmax}(QK^\top/\sqrt d)\,V$, pour un coût de $4NC^2+2N^2C$. On la place donc aux basses résolutions.
+- **Timestep** : des sinusoïdes de fréquences 1 à 1/10000, de norme constante et dont la similarité ne dépend que de l'écart, puis un MLP. Le résultat module chaque ResNet block.
+- **DiT** : $N=HW/p^2$ tokens et des blocs identiques, de coût $12ND^2$ environ. La FID suit le calcul investi.
+- **adaLN‑Zero** : $h\leftarrow h+\alpha\,F\big((1+\gamma)\,\mathrm{LN}(h)+\beta\big)$, avec $\gamma,\beta,\alpha$ calculés à partir de $t$ et de la classe. Tous sont nuls à l'initialisation : chaque bloc commence par l'identité.
+:::
+
+::: suivant
+Quelle que soit l'architecture, le coût d'une évaluation croît avec la taille de l'entrée. [La page suivante](latent.html) réduit donc l'image, avant la diffusion, à un latent bien plus petit.
+:::
+
+## Sources
+
+- [Peebles et Xie, 2022](https://arxiv.org/abs/2212.09748) : DiT. Les chiffres sont ceux du tableau 4, à 400 000 itérations, sans guidance. Pour XL/2, la formule du coût donne 118,4 Gflops sur les 28 blocs, contre 118,6 dans l'article pour le réseau entier. Le [code officiel](https://github.com/facebookresearch/DiT).
+- [Ronneberger et al., 2015](https://arxiv.org/abs/1505.04597), le U‑Net d'origine, et [Dhariwal et Nichol, 2021](https://arxiv.org/abs/2105.05233), ADM et l'étude de ses réglages (tableau 3 pour la modulation).
+- [REPA, 2024](https://arxiv.org/abs/2410.06940), pour l'alignement sur DINOv2, et [PixArt‑α, 2023](https://arxiv.org/abs/2310.00426), pour la modulation partagée.
+- [Attention is all you need](https://arxiv.org/abs/1706.03762), pour l'attention et les sinusoïdes, et [Swish](https://arxiv.org/abs/1710.05941), l'autre nom de SiLU.
